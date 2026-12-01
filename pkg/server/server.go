@@ -30,6 +30,7 @@ import (
 	"github.com/rancher/steve/pkg/stores/sqlpartition"
 	"github.com/rancher/steve/pkg/stores/sqlproxy"
 	"github.com/rancher/steve/pkg/summarycache"
+	k8sschema "k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/client-go/rest"
 )
 
@@ -66,6 +67,8 @@ type Server struct {
 
 	extensionAPIServer            ExtensionAPIServer
 	SkipWaitForExtensionAPIServer bool
+
+	excludedGroupResources []k8sschema.GroupResource
 
 	authMiddleware      auth.Middleware
 	controllers         *Controllers
@@ -111,6 +114,10 @@ type Options struct {
 
 	// SkipWaitForExtensionAPIServer allows serving requests despite the ExtensionAPIServer may not have been registered yet.
 	SkipWaitForExtensionAPIServer bool
+
+	// ExcludedGroupResources lists the group resources Steve never builds a schema for, whatever
+	// their version. They are left out of /v1, its caches, counts and subscriptions.
+	ExcludedGroupResources []k8sschema.GroupResource
 }
 
 func New(ctx context.Context, restConfig *rest.Config, opts *Options) (*Server, error) {
@@ -138,6 +145,7 @@ func New(ctx context.Context, restConfig *rest.Config, opts *Options) (*Server, 
 		cacheFactory:                  cacheFactory,
 		extensionAPIServer:            opts.ExtensionAPIServer,
 		SkipWaitForExtensionAPIServer: opts.SkipWaitForExtensionAPIServer,
+		excludedGroupResources:        opts.ExcludedGroupResources,
 	}
 
 	if err := setup(ctx, server); err != nil {
@@ -254,7 +262,8 @@ func setup(ctx context.Context, server *Server) error {
 		server.controllers.API.APIService(),
 		server.controllers.K8s.AuthorizationV1().SelfSubjectAccessReviews(),
 		onSchemasHandler,
-		sf)
+		sf,
+		server.excludedGroupResources)
 
 	next := http.HandlerFunc(func(rw http.ResponseWriter, req *http.Request) {
 		if server.extensionAPIServer == nil || server.SkipWaitForExtensionAPIServer {

@@ -20,6 +20,7 @@ import (
 	apiextv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/labels"
+	k8sschema "k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/client-go/discovery"
 	authorizationv1client "k8s.io/client-go/kubernetes/typed/authorization/v1"
 	apiv1 "k8s.io/kube-aggregator/pkg/apis/apiregistration/v1"
@@ -50,6 +51,8 @@ type handler struct {
 	apiServiceCache v1.APIServiceCache
 	ssar            authorizationv1client.SelfSubjectAccessReviewInterface
 	handler         SchemasHandlerFunc
+	// excluded holds the group resources that never get a schema.
+	excluded map[k8sschema.GroupResource]bool
 }
 
 func Register(ctx context.Context,
@@ -59,7 +62,8 @@ func Register(ctx context.Context,
 	apiService v1.APIServiceController,
 	ssar authorizationv1client.SelfSubjectAccessReviewInterface,
 	schemasHandler SchemasHandlerFunc,
-	schemas *schema2.Collection) {
+	schemas *schema2.Collection,
+	excluded []k8sschema.GroupResource) {
 
 	h := &handler{
 		ctx:             ctx,
@@ -70,10 +74,19 @@ func Register(ctx context.Context,
 		crdClient:       crd,
 		apiServiceCache: apiService.Cache(),
 		ssar:            ssar,
+		excluded:        excludedSet(excluded),
 	}
 
 	apiService.OnChange(ctx, "schema", h.OnChangeAPIService)
 	crd.OnChange(ctx, "schema", h.OnChangeCRD)
+}
+
+func excludedSet(groupResources []k8sschema.GroupResource) map[k8sschema.GroupResource]bool {
+	set := make(map[k8sschema.GroupResource]bool, len(groupResources))
+	for _, gr := range groupResources {
+		set[gr] = true
+	}
+	return set
 }
 
 func (h *handler) OnChangeCRD(key string, crd *apiextv1.CustomResourceDefinition) (*apiextv1.CustomResourceDefinition, error) {
@@ -172,6 +185,9 @@ func (h *handler) refreshAll(ctx context.Context) error {
 
 	filteredSchemas := map[string]*types.APISchema{}
 	for _, schema := range schemas {
+		if h.excluded[attributes.GR(schema)] {
+			continue
+		}
 		if IsListWatchable(schema) {
 			if preferredTypeExists(schema, schemas) {
 				continue

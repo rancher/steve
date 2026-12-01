@@ -641,7 +641,8 @@ func (i *IntegrationSuite) TestProxyStore() {
 		ctrl.API.APIService(),
 		ctrl.K8s.AuthorizationV1().SelfSubjectAccessReviews(),
 		onSchemasHandler,
-		sf)
+		sf,
+		nil)
 
 	err = ctrl.Start(ctx)
 	requireT.NoError(err)
@@ -825,7 +826,8 @@ func (i *IntegrationSuite) TestProvisioningManagementClusterDependencies() {
 		svrController.API.APIService(),
 		svrController.K8s.AuthorizationV1().SelfSubjectAccessReviews(),
 		onSchemasHandler,
-		sf)
+		sf,
+		nil)
 
 	err = svrController.Start(ctx)
 	requireT.NoError(err)
@@ -1070,7 +1072,8 @@ func (i *IntegrationSuite) TestNamespaceProjectDependencies() {
 		ctrl.API.APIService(),
 		ctrl.K8s.AuthorizationV1().SelfSubjectAccessReviews(),
 		onSchemasHandler,
-		sf)
+		sf,
+		nil)
 
 	err = ctrl.Start(ctx)
 	requireT.NoError(err)
@@ -1230,7 +1233,8 @@ func (i *IntegrationSuite) TestSecretProjectDependencies() {
 		ctrl.API.APIService(),
 		ctrl.K8s.AuthorizationV1().SelfSubjectAccessReviews(),
 		onSchemasHandler,
-		sf)
+		sf,
+		nil)
 
 	err = ctrl.Start(ctx)
 	requireT.NoError(err)
@@ -1414,7 +1418,8 @@ func (i *IntegrationSuite) TestSecretProjectDependencyPropagation() {
 		ctrl.API.APIService(),
 		ctrl.K8s.AuthorizationV1().SelfSubjectAccessReviews(),
 		onSchemasHandler,
-		sf)
+		sf,
+		nil)
 
 	err = ctrl.Start(ctx)
 	requireT.NoError(err)
@@ -1522,7 +1527,8 @@ func (i *IntegrationSuite) TestSummaryFieldsOnMCIOProjects() {
 		ctrl.API.APIService(),
 		ctrl.K8s.AuthorizationV1().SelfSubjectAccessReviews(),
 		onSchemasHandler,
-		sf)
+		sf,
+		nil)
 
 	err = ctrl.Start(ctx)
 	requireT.NoError(err)
