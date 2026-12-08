@@ -29,7 +29,7 @@ require (
 	github.com/rancher/lasso v0.2.10
 	github.com/rancher/norman v0.10.2
 	github.com/rancher/remotedialer v0.6.2
-	github.com/rancher/wrangler/v3 v3.8.1-rc.1
+	github.com/rancher/wrangler/v3 v3.8.1
 	github.com/sirupsen/logrus v1.10.2
 	github.com/stretchr/testify v1.12.1
 	github.com/tinylib/msgp v1.6.5
