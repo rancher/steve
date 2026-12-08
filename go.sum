@@ -177,8 +177,8 @@ github.com/rancher/norman v0.10.2 h1:38zi1PeOxL3Hr2JkNukxhPS8Yr1TE1V+BOMc45bzTAY
 github.com/rancher/norman v0.10.2/go.mod h1:iR2zGgQ4OJtBMN+tXHTBwhdjRJN3mMAHiLkF1owaJFo=
 github.com/rancher/remotedialer v0.6.2 h1:H3NpVN5kSFK1GbNNlqphfLtJXnRbGp+5wowqo8mSwVI=
 github.com/rancher/remotedialer v0.6.2/go.mod h1:FJANe+bjhNMD8/mB6QnJ/j8WohZAVlWe/HOnGxLVRCg=
-github.com/rancher/wrangler/v3 v3.8.1-rc.1 h1:6NBgQdqWbbXaPm3wQP5ZqBnQXTJFoeST3glGbNARP4U=
-github.com/rancher/wrangler/v3 v3.8.1-rc.1/go.mod h1:qFRIgegXRsKJ+nyxWHLgxBHldz5QEm9ySaGiZDNAe/A=
+github.com/rancher/wrangler/v3 v3.8.1 h1:gzuEHutcW1Xru5ZIpy/TriiWfV7PtgxFnn0cTTxtMVw=
+github.com/rancher/wrangler/v3 v3.8.1/go.mod h1:qFRIgegXRsKJ+nyxWHLgxBHldz5QEm9ySaGiZDNAe/A=
 github.com/remyoudompheng/bigfft v0.0.0-20230129092748-24d4a6f8daec h1:W09IVJc94icq4NjY3clb7Lk8O1qJ8BdBEF8z0ibU0rE=
 github.com/remyoudompheng/bigfft v0.0.0-20230129092748-24d4a6f8daec/go.mod h1:qqbHyh8v60DhA7CoWK5oRCqLrMHRGoxYCSS9EjAz6Eo=
 github.com/rogpeppe/go-internal v1.14.1 h1:UQB4HGPB6osV0SQTLymcB4TgvyWu6ZyliaW0tI/otEQ=
