@@ -1,6 +1,6 @@
 module github.com/rancher/steve/gotools/msgp
 
-go 1.26.11
+go 1.26.12
 
 tool github.com/tinylib/msgp
 
