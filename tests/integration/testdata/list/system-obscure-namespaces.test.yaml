@@ -1,0 +1,197 @@
+schemaID: configmap
+tests:
+- description: 'configmap: All namespaces, show dynamic'
+  query: 'filter=metadata.labels[test.cattle.io/suite]=ns-filter&sort=metadata.namespace'
+  expect:
+  - name: nsf-cm
+    namespace: c-nsf1
+  - name: nsf-cm
+    namespace: cattle-nsf-system
+  - name: nsf-cm
+    namespace: kube-system
+  - name: nsf-cm
+    namespace: local-nsf
+  - name: nsf-cm
+    namespace: nsf-annot
+  - name: nsf-cm
+    namespace: nsf-annotupper
+  - name: nsf-cm
+    namespace: nsf-proj
+  - name: nsf-cm
+    namespace: nsf-sysproj
+  - name: nsf-cm
+    namespace: nsf-sysprojfalse
+  - name: nsf-cm
+    namespace: nsf-user
+  - name: nsf-cm
+    namespace: p-nsf1
+  - name: nsf-cm
+    namespace: u-nsf1
+  - name: nsf-cm
+    namespace: user-nsf1
+- description: 'configmap: All namespaces, hide dynamic'
+  query: 'filter=metadata.labels[test.cattle.io/suite]=ns-filter&sort=metadata.namespace&obscurenamespaces=exclude'
+  expect:
+  - name: nsf-cm
+    namespace: cattle-nsf-system
+  - name: nsf-cm
+    namespace: kube-system
+  - name: nsf-cm
+    namespace: local-nsf
+  - name: nsf-cm
+    namespace: nsf-annot
+  - name: nsf-cm
+    namespace: nsf-annotupper
+  - name: nsf-cm
+    namespace: nsf-proj
+  - name: nsf-cm
+    namespace: nsf-sysproj
+  - name: nsf-cm
+    namespace: nsf-sysprojfalse
+  - name: nsf-cm
+    namespace: nsf-user
+  - name: nsf-cm
+    namespace: u-nsf1
+- description: 'configmap: All namespaces, product hides system'
+  query: 'filter=metadata.labels[test.cattle.io/suite]=ns-filter&sort=metadata.namespace&systemnamespaces=exclude'
+  expect:
+  - name: nsf-cm
+    namespace: nsf-annotupper
+  - name: nsf-cm
+    namespace: nsf-proj
+  - name: nsf-cm
+    namespace: nsf-sysprojfalse
+  - name: nsf-cm
+    namespace: nsf-user
+  - name: nsf-cm
+    namespace: u-nsf1
+- description: 'configmap: Only user namespaces'
+  query: 'filter=metadata.labels[test.cattle.io/suite]=ns-filter&sort=metadata.namespace&systemnamespaces=exclude&obscurenamespaces=exclude'
+  expect:
+  - name: nsf-cm
+    namespace: nsf-annotupper
+  - name: nsf-cm
+    namespace: nsf-proj
+  - name: nsf-cm
+    namespace: nsf-sysprojfalse
+  - name: nsf-cm
+    namespace: nsf-user
+  - name: nsf-cm
+    namespace: u-nsf1
+- description: 'configmap: Only system namespaces, hide dynamic'
+  query: 'filter=metadata.labels[test.cattle.io/suite]=ns-filter&sort=metadata.namespace&systemnamespaces=only&obscurenamespaces=exclude'
+  expect:
+  - name: nsf-cm
+    namespace: cattle-nsf-system
+  - name: nsf-cm
+    namespace: kube-system
+  - name: nsf-cm
+    namespace: local-nsf
+  - name: nsf-cm
+    namespace: nsf-annot
+  - name: nsf-cm
+    namespace: nsf-sysproj
+- description: 'configmap: Only system namespaces, show dynamic'
+  query: 'filter=metadata.labels[test.cattle.io/suite]=ns-filter&sort=metadata.namespace&systemnamespaces=only'
+  expect:
+  - name: nsf-cm
+    namespace: c-nsf1
+  - name: nsf-cm
+    namespace: cattle-nsf-system
+  - name: nsf-cm
+    namespace: kube-system
+  - name: nsf-cm
+    namespace: local-nsf
+  - name: nsf-cm
+    namespace: nsf-annot
+  - name: nsf-cm
+    namespace: nsf-sysproj
+  - name: nsf-cm
+    namespace: p-nsf1
+  - name: nsf-cm
+    namespace: user-nsf1
+- description: 'configmap: Only obscure namespaces'
+  query: 'filter=metadata.labels[test.cattle.io/suite]=ns-filter&sort=metadata.namespace&obscurenamespaces=only'
+  expect:
+  - name: nsf-cm
+    namespace: c-nsf1
+  - name: nsf-cm
+    namespace: p-nsf1
+  - name: nsf-cm
+    namespace: user-nsf1
+- description: 'configmap: specific project, hide dynamic'
+  query: 'filter=metadata.labels[test.cattle.io/suite]=ns-filter&sort=metadata.namespace&projectsornamespaces=p-nsf1&obscurenamespaces=exclude'
+  expect:
+  - name: nsf-cm
+    namespace: nsf-proj
+- description: 'configmap: specific project, show dynamic'
+  query: 'filter=metadata.labels[test.cattle.io/suite]=ns-filter&sort=metadata.namespace&projectsornamespaces=p-nsf1'
+  expect:
+  - name: nsf-cm
+    namespace: nsf-proj
+  - name: nsf-cm
+    namespace: p-nsf1
+- description: 'configmap: system only with pagination'
+  query: 'filter=metadata.labels[test.cattle.io/suite]=ns-filter&sort=metadata.namespace&pagesize=2&page=2&systemnamespaces=only'
+  expect:
+  - name: nsf-cm
+    namespace: kube-system
+  - name: nsf-cm
+    namespace: local-nsf
+- description: 'namespace: only system, hide dynamic'
+  schemaID: namespace
+  query: 'filter=metadata.labels[test.cattle.io/suite]=ns-filter&sort=metadata.name&systemnamespaces=only&obscurenamespaces=exclude'
+  expect:
+  - name: cattle-nsf-system
+  - name: local-nsf
+  - name: nsf-annot
+  - name: nsf-sysproj
+- description: 'namespace: exclude system'
+  schemaID: namespace
+  query: 'filter=metadata.labels[test.cattle.io/suite]=ns-filter&sort=metadata.name&systemnamespaces=exclude'
+  expect:
+  - name: nsf-annotupper
+  - name: nsf-proj
+  - name: nsf-sysprojfalse
+  - name: nsf-user
+  - name: u-nsf1
+- description: 'namespace: only obscure'
+  schemaID: namespace
+  query: 'filter=metadata.labels[test.cattle.io/suite]=ns-filter&sort=metadata.name&obscurenamespaces=only'
+  expect:
+  - name: c-nsf1
+  - name: p-nsf1
+  - name: user-nsf1
+- description: 'namespace: exclude obscure'
+  schemaID: namespace
+  query: 'filter=metadata.labels[test.cattle.io/suite]=ns-filter&sort=metadata.name&obscurenamespaces=exclude'
+  expect:
+  - name: cattle-nsf-system
+  - name: local-nsf
+  - name: nsf-annot
+  - name: nsf-annotupper
+  - name: nsf-proj
+  - name: nsf-sysproj
+  - name: nsf-sysprojfalse
+  - name: nsf-user
+  - name: u-nsf1
+- description: 'namespace: built-in kube-system is system'
+  schemaID: namespace
+  query: 'filter=metadata.name=kube-system&systemnamespaces=only&obscurenamespaces=exclude'
+  expect:
+  - name: kube-system
+- description: 'node: namespace filters are a no-op for cluster-scoped resources'
+  schemaID: node
+  query: 'obscurenamespaces=exclude&systemnamespaces=exclude'
+  expectContains: true
+  expect: []
+- description: 'configmap: invalid systemnamespaces value'
+  query: 'systemnamespaces=invalid'
+  expectStatus: 400
+- description: 'configmap: invalid obscurenamespaces value'
+  query: 'obscurenamespaces=true'
+  expectStatus: 400
+- description: 'namespace: invalid systemnamespaces value'
+  schemaID: namespace
+  query: 'systemnamespaces=Only'
+  expectStatus: 400

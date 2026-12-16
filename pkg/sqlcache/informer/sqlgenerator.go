@@ -297,6 +297,33 @@ func (l *ListOptionIndexer) compileQuery(lo *sqltypes.ListOptions,
 		filterComponents.queryUsesLabels = true
 	}
 
+	// Namespace classification filters (systemnamespaces / obscurenamespaces) are applied:
+	// - directly on the main fields table when listing namespaces,
+	// - on the joined namespace fields table (nsf) for namespaced resources,
+	// - not at all (no-op) for other cluster-scoped resources.
+	needsNamespaceFilter := lo.SystemNamespacesFilter != sqltypes.NamespaceFilterNone || lo.ObscureNamespacesFilter != sqltypes.NamespaceFilterNone
+	namespaceFilterPrefix := ""
+	if needsNamespaceFilter {
+		if dbName == namespacesDbName {
+			namespaceFilterPrefix = mainFieldPrefix
+		} else if l.namespaced {
+			namespaceFilterPrefix = "nsf"
+		}
+	}
+	joinNamespaceFields := len(lo.ProjectsOrNamespaces.Filters) > 0 || namespaceFilterPrefix == "nsf"
+
+	if joinNamespaceFields {
+		filterComponents.joinParts = append(filterComponents.joinParts, joinPart{
+			joinCommand:    "LEFT OUTER JOIN",
+			tableName:      namespacesDbName + "_fields",
+			tableNameAlias: "nsf",
+			onPrefix:       mainFieldPrefix,
+			onField:        `"metadata.namespace"`,
+			otherPrefix:    "nsf",
+			otherField:     `"metadata.name"`})
+		filterComponents.isEmpty = false
+	}
+
 	if len(lo.ProjectsOrNamespaces.Filters) > 0 {
 		jtIndex := len(joinTableIndexByLabelName) + 1
 		i, exists := joinTableIndexByLabelName[projectIDFieldLabel]
@@ -306,14 +333,6 @@ func (l *ListOptionIndexer) compileQuery(lo *sqltypes.ListOptions,
 			jtIndex = i
 		}
 		jtPrefix := fmt.Sprintf("lt%d", jtIndex)
-		filterComponents.joinParts = append(filterComponents.joinParts, joinPart{
-			joinCommand:    "LEFT OUTER JOIN",
-			tableName:      namespacesDbName + "_fields",
-			tableNameAlias: "nsf",
-			onPrefix:       mainFieldPrefix,
-			onField:        `"metadata.namespace"`,
-			otherPrefix:    "nsf",
-			otherField:     `"metadata.name"`})
 		filterComponents.joinParts = append(filterComponents.joinParts, joinPart{
 			joinCommand:    "LEFT OUTER JOIN",
 			tableName:      fmt.Sprintf("%s_labels", namespacesDbName),
@@ -348,6 +367,24 @@ func (l *ListOptionIndexer) compileQuery(lo *sqltypes.ListOptions,
 		filterComponents.whereClauses = append(filterComponents.whereClauses, projOrNsClause)
 		filterComponents.params = append(filterComponents.params, projOrNsParams...)
 		filterComponents.isEmpty = false
+	}
+
+	// WHERE clauses (from lo.SystemNamespacesFilter and lo.ObscureNamespacesFilter)
+	if namespaceFilterPrefix != "" {
+		for _, nf := range []struct {
+			column string
+			filter sqltypes.NamespaceFilter
+		}{
+			{column: NamespaceIsSystemField, filter: lo.SystemNamespacesFilter},
+			{column: NamespaceIsObscureField, filter: lo.ObscureNamespacesFilter},
+		} {
+			clause := namespaceClassificationClause(namespaceFilterPrefix, nf.column, nf.filter, namespaceFilterPrefix == "nsf")
+			if clause == "" {
+				continue
+			}
+			filterComponents.whereClauses = append(filterComponents.whereClauses, clause)
+			filterComponents.isEmpty = false
+		}
 	}
 
 	// WHERE clauses (from namespace)
@@ -429,6 +466,23 @@ func (l *ListOptionIndexer) compileQuery(lo *sqltypes.ListOptions,
 		filterComponents.isEmpty = false
 	}
 	return &filterComponents, nil
+}
+
+// namespaceClassificationClause returns the WHERE clause for a namespace classification
+// column (e.g. _isSystem). When nullable is true (the namespace fields table is LEFT OUTER JOINed),
+// a missing namespace row is treated as "not classified".
+func namespaceClassificationClause(prefix, column string, filter sqltypes.NamespaceFilter, nullable bool) string {
+	columnRef := fmt.Sprintf("%s.%q", prefix, column)
+	switch filter {
+	case sqltypes.NamespaceFilterOnly:
+		return columnRef + " = 1"
+	case sqltypes.NamespaceFilterExclude:
+		if nullable {
+			return fmt.Sprintf("COALESCE(%s, 0) = 0", columnRef)
+		}
+		return columnRef + " = 0"
+	}
+	return ""
 }
 
 func namesSignatures(names []string) uint64 {

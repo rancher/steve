@@ -44,7 +44,25 @@ type ListOptions struct {
 	Pagination            Pagination
 	IncludeAssociatedData bool
 	Revision              string
+	// SystemNamespacesFilter restricts results based on whether the resource's namespace
+	// (or the namespace itself, when listing namespaces) is classified as a system namespace.
+	SystemNamespacesFilter NamespaceFilter
+	// ObscureNamespacesFilter restricts results based on whether the resource's namespace
+	// (or the namespace itself, when listing namespaces) is classified as an obscure namespace.
+	ObscureNamespacesFilter NamespaceFilter
 }
+
+// NamespaceFilter controls inclusion of resources based on a namespace classification.
+type NamespaceFilter string
+
+const (
+	// NamespaceFilterNone applies no filtering.
+	NamespaceFilterNone NamespaceFilter = ""
+	// NamespaceFilterOnly keeps only resources in namespaces matching the classification.
+	NamespaceFilterOnly NamespaceFilter = "only"
+	// NamespaceFilterExclude drops resources in namespaces matching the classification.
+	NamespaceFilterExclude NamespaceFilter = "exclude"
+)
 
 // Filter represents a field to filter by.
 // A subfield in an object is represented in a request query using . notation, e.g. 'metadata.name'.
