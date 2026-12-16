@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/rancher/apiserver/pkg/types"
 	"github.com/rancher/steve/pkg/sqlcache/db"
 	"github.com/rancher/steve/pkg/sqlcache/encryption"
 	"github.com/rancher/steve/pkg/sqlcache/store"
@@ -1385,4 +1386,220 @@ func TestWatchCancel(t *testing.T) {
 	}()
 	<-errCh
 	time.Sleep(1 * time.Second)
+}
+
+func TestListByOptionsNamespaceClassificationFilters(t *testing.T) {
+	ctx := context.Background()
+
+	m, err := encryption.NewManager()
+	require.NoError(t, err)
+	client, dbPath, err := db.NewClient(ctx, nil, m, m, true)
+	require.NoError(t, err)
+	defer cleanTempFiles(dbPath)
+
+	newLOI := func(gvk schema.GroupVersionKind, opts ListOptionIndexerOptions) *ListOptionIndexer {
+		example := &unstructured.Unstructured{}
+		example.SetGroupVersionKind(gvk)
+		s, err := store.NewStore(ctx, example, cache.DeletionHandlingMetaNamespaceKeyFunc, client, false, gvk, informerNameFromGVK(gvk), nil, nil)
+		require.NoError(t, err)
+		loi, err := NewListOptionIndexer(ctx, s, opts)
+		require.NoError(t, err)
+		return loi
+	}
+	nsGVK := schema.GroupVersionKind{Version: "v1", Kind: "Namespace"}
+	cmGVK := schema.GroupVersionKind{Version: "v1", Kind: "ConfigMap"}
+	nodeGVK := schema.GroupVersionKind{Version: "v1", Kind: "Node"}
+
+	nsLOI := newLOI(nsGVK, ListOptionIndexerOptions{Fields: map[string]IndexedField{
+		NamespaceIsSystemField:  &ComputedField{Name: NamespaceIsSystemField, Type: "INTEGER", GetValueFunc: ExtractNamespaceIsSystem},
+		NamespaceIsObscureField: &ComputedField{Name: NamespaceIsObscureField, Type: "INTEGER", GetValueFunc: ExtractNamespaceIsObscure},
+	}})
+	cmLOI := newLOI(cmGVK, ListOptionIndexerOptions{
+		Fields:       map[string]IndexedField{"id": &JSONPathField{Path: []string{"id"}}},
+		IsNamespaced: true,
+	})
+	nodeLOI := newLOI(nodeGVK, ListOptionIndexerOptions{})
+
+	sysAnnotation := map[string]string{"management.cattle.io/system-namespace": "true"}
+	namespaces := []struct {
+		name        string
+		annotations map[string]string
+		labels      map[string]string
+	}{
+		{name: "user-ns"},
+		{name: "kube-system"},
+		{name: "cattle-fleet-system"},
+		{name: "p-abc", annotations: sysAnnotation},
+		{name: "c-xyz", annotations: sysAnnotation},
+		{name: "u-plain"},
+		{name: "proj-ns", labels: map[string]string{"field.cattle.io/projectId": "p-abc"}},
+	}
+	for _, ns := range namespaces {
+		obj := &unstructured.Unstructured{}
+		obj.SetGroupVersionKind(nsGVK)
+		obj.SetName(ns.name)
+		obj.SetAnnotations(ns.annotations)
+		obj.SetLabels(ns.labels)
+		require.NoError(t, nsLOI.Add(obj))
+
+		cm := &unstructured.Unstructured{}
+		cm.SetGroupVersionKind(cmGVK)
+		cm.SetNamespace(ns.name)
+		cm.SetName("cm-" + ns.name)
+		require.NoError(t, cmLOI.Add(cm))
+	}
+	// A configmap whose namespace isn't (yet) in the namespace cache.
+	orphan := &unstructured.Unstructured{}
+	orphan.SetGroupVersionKind(cmGVK)
+	orphan.SetNamespace("missing-ns")
+	orphan.SetName("cm-missing-ns")
+	require.NoError(t, cmLOI.Add(orphan))
+
+	for _, name := range []string{"node-1", "node-2"} {
+		node := &unstructured.Unstructured{}
+		node.SetGroupVersionKind(nodeGVK)
+		node.SetName(name)
+		require.NoError(t, nodeLOI.Add(node))
+	}
+
+	projectFilter := func(name string) sqltypes.OrFilter {
+		return sqltypes.OrFilter{Filters: []sqltypes.Filter{
+			{Field: []string{"metadata", "name"}, Matches: []string{name}, Op: sqltypes.In},
+			{Field: []string{"metadata", "labels", "field.cattle.io/projectId"}, Matches: []string{name}, Op: sqltypes.In},
+		}}
+	}
+	only, exclude := sqltypes.NamespaceFilterOnly, sqltypes.NamespaceFilterExclude
+
+	tests := []struct {
+		name      string
+		loi       *ListOptionIndexer
+		lo        sqltypes.ListOptions
+		wantNames []string
+		wantTotal int // only checked when > 0
+	}{
+		{
+			name: "configmaps: no filters",
+			loi:  cmLOI,
+			wantNames: []string{"cm-user-ns", "cm-kube-system", "cm-cattle-fleet-system", "cm-p-abc", "cm-c-xyz",
+				"cm-u-plain", "cm-proj-ns", "cm-missing-ns"},
+		},
+		{
+			name: "configmaps: obscure exclude",
+			loi:  cmLOI,
+			lo:   sqltypes.ListOptions{ObscureNamespacesFilter: exclude},
+			wantNames: []string{"cm-user-ns", "cm-kube-system", "cm-cattle-fleet-system", "cm-u-plain", "cm-proj-ns",
+				"cm-missing-ns"},
+		},
+		{
+			name:      "configmaps: obscure only",
+			loi:       cmLOI,
+			lo:        sqltypes.ListOptions{ObscureNamespacesFilter: only},
+			wantNames: []string{"cm-p-abc", "cm-c-xyz"},
+		},
+		{
+			name:      "configmaps: system exclude",
+			loi:       cmLOI,
+			lo:        sqltypes.ListOptions{SystemNamespacesFilter: exclude},
+			wantNames: []string{"cm-user-ns", "cm-u-plain", "cm-proj-ns", "cm-missing-ns"},
+		},
+		{
+			name:      "configmaps: system only",
+			loi:       cmLOI,
+			lo:        sqltypes.ListOptions{SystemNamespacesFilter: only},
+			wantNames: []string{"cm-kube-system", "cm-cattle-fleet-system", "cm-p-abc", "cm-c-xyz"},
+		},
+		{
+			name:      "configmaps: system only and obscure exclude",
+			loi:       cmLOI,
+			lo:        sqltypes.ListOptions{SystemNamespacesFilter: only, ObscureNamespacesFilter: exclude},
+			wantNames: []string{"cm-kube-system", "cm-cattle-fleet-system"},
+		},
+		{
+			name:      "configmaps: projectsornamespaces",
+			loi:       cmLOI,
+			lo:        sqltypes.ListOptions{ProjectsOrNamespaces: projectFilter("p-abc")},
+			wantNames: []string{"cm-p-abc", "cm-proj-ns"},
+		},
+		{
+			name:      "configmaps: projectsornamespaces and obscure exclude",
+			loi:       cmLOI,
+			lo:        sqltypes.ListOptions{ProjectsOrNamespaces: projectFilter("p-abc"), ObscureNamespacesFilter: exclude},
+			wantNames: []string{"cm-proj-ns"},
+		},
+		{
+			name: "configmaps: combined with filter, sort and pagination",
+			loi:  cmLOI,
+			lo: sqltypes.ListOptions{
+				SystemNamespacesFilter: exclude,
+				Filters: []sqltypes.OrFilter{{Filters: []sqltypes.Filter{
+					{Field: []string{"metadata", "name"}, Matches: []string{"cm-missing-ns"}, Op: sqltypes.NotEq},
+				}}},
+				SortList:   sqltypes.SortList{SortDirectives: []sqltypes.Sort{{Fields: []string{"metadata", "name"}, Order: sqltypes.DESC}}},
+				Pagination: sqltypes.Pagination{PageSize: 2, Page: 1},
+			},
+			wantNames: []string{"cm-user-ns", "cm-u-plain"},
+			wantTotal: 3,
+		},
+		{
+			name:      "namespaces: system only and obscure exclude",
+			loi:       nsLOI,
+			lo:        sqltypes.ListOptions{SystemNamespacesFilter: only, ObscureNamespacesFilter: exclude},
+			wantNames: []string{"kube-system", "cattle-fleet-system"},
+		},
+		{
+			name:      "namespaces: system exclude",
+			loi:       nsLOI,
+			lo:        sqltypes.ListOptions{SystemNamespacesFilter: exclude},
+			wantNames: []string{"user-ns", "u-plain", "proj-ns"},
+		},
+		{
+			name:      "namespaces: obscure only",
+			loi:       nsLOI,
+			lo:        sqltypes.ListOptions{ObscureNamespacesFilter: only},
+			wantNames: []string{"p-abc", "c-xyz"},
+		},
+		{
+			name:      "nodes: filters are a no-op",
+			loi:       nodeLOI,
+			lo:        sqltypes.ListOptions{SystemNamespacesFilter: only, ObscureNamespacesFilter: exclude},
+			wantNames: []string{"node-1", "node-2"},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			list, total, _, _, err := tt.loi.ListByOptions(ctx, &tt.lo, []partition.Partition{{All: true}}, "")
+			require.NoError(t, err)
+			names := make([]string, 0, len(list.Items))
+			for _, item := range list.Items {
+				names = append(names, item.GetName())
+			}
+			if tt.lo.Pagination.PageSize > 0 {
+				assert.Equal(t, tt.wantNames, names)
+			} else {
+				assert.ElementsMatch(t, tt.wantNames, names)
+			}
+			if tt.wantTotal > 0 {
+				assert.Equal(t, tt.wantTotal, total)
+			} else {
+				assert.Equal(t, len(tt.wantNames), total)
+			}
+		})
+	}
+
+	t.Run("configmaps: summary respects namespace filters", func(t *testing.T) {
+		lo := sqltypes.ListOptions{
+			SystemNamespacesFilter:  only,
+			ObscureNamespacesFilter: exclude,
+			SummaryFieldList:        sqltypes.SummaryFieldList{{"metadata", "namespace"}},
+			SummaryOnly:             true,
+		}
+		_, _, summary, _, err := cmLOI.ListByOptions(ctx, &lo, []partition.Partition{{All: true}}, "")
+		require.NoError(t, err)
+		require.NotNil(t, summary)
+		require.Len(t, summary.SummaryItems, 1)
+		assert.Equal(t, map[string]types.SummaryWithBreakdown{
+			"kube-system":         {Total: 1},
+			"cattle-fleet-system": {Total: 1},
+		}, summary.SummaryItems[0].Counts)
+	})
 }
