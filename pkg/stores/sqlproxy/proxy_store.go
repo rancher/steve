@@ -1344,7 +1344,11 @@ func (s *Store) cacheFor(ctx context.Context, apiOp *types.APIRequest, apiSchema
 		if cfgSchema != apiSchema && cacheConfigChanged(apiSchema, cfgSchema) {
 			logrus.Debugf("schema %s: request carries an older schema than the collection, configuring the cache from the collection", apiSchema.ID)
 		}
-		inf, err := s.cacheForSchema(ctx, apiOp, apiSchema, cfgSchema)
+		var err error
+		var inf *factory.Cache
+		// cfgSchema is replaced by the schema the cache was actually built from: cacheForSchema may have retried with a
+		// newer one, and comparing against the old one would reset a cache that is already current.
+		inf, cfgSchema, err = s.cacheForSchema(ctx, apiOp, apiSchema, cfgSchema)
 		if err != nil {
 			return inf, err
 		}
@@ -1388,16 +1392,18 @@ func cacheConfigChanged(a, b *types.APISchema) bool {
 		!maps.Equal(attributes.CRDJSONPathExpressions(a), attributes.CRDJSONPathExpressions(b))
 }
 
-// cacheForSchema builds (or fetches) the cache for apiSchema's GVK, configured from cfgSchema.
-func (s *Store) cacheForSchema(ctx context.Context, apiOp *types.APIRequest, apiSchema, cfgSchema *types.APISchema) (*factory.Cache, error) {
+// cacheForSchema builds (or fetches) the cache for apiSchema's GVK, configured from cfgSchema. If the cache is reset
+// while it is being created, it retries with the then-current schema, so it also returns the schema the returned cache
+// was actually configured from, which callers must use for any later comparison.
+func (s *Store) cacheForSchema(ctx context.Context, apiOp *types.APIRequest, apiSchema, cfgSchema *types.APISchema) (*factory.Cache, *types.APISchema, error) {
 	if !canList(apiSchema) {
-		return nil, apierror.NewAPIError(validation.MethodNotAllowed, fmt.Sprintf("resource %s is not a listable resource", apiSchema.ID))
+		return nil, cfgSchema, apierror.NewAPIError(validation.MethodNotAllowed, fmt.Sprintf("resource %s is not a listable resource", apiSchema.ID))
 	}
 	// warnings from inside the informer are discarded
 	buffer := WarningBuffer{}
 	client, err := s.clientGetter.TableAdminClient(apiOp, apiSchema, "", &buffer)
 	if err != nil {
-		return nil, err
+		return nil, cfgSchema, err
 	}
 
 	gvk := attributes.GVK(apiSchema)
@@ -1415,7 +1421,7 @@ func (s *Store) cacheForSchema(ctx context.Context, apiOp *types.APIRequest, api
 			// immediate retry can win the lock and fail on the still-canceled context. Give Stop() time to finish.
 			select {
 			case <-ctx.Done():
-				return nil, fmt.Errorf("cachefor %v: %w", gvk, ctx.Err())
+				return nil, cfgSchema, fmt.Errorf("cachefor %v: %w", gvk, ctx.Err())
 			case <-time.After(time.Duration(attempt) * cacheResetRetryDelay):
 			}
 			// The schema we were given predates the change that reset the cache, so use the current one.
@@ -1440,9 +1446,9 @@ func (s *Store) cacheForSchema(ctx context.Context, apiOp *types.APIRequest, api
 		}
 	}
 	if err != nil {
-		return nil, fmt.Errorf("cachefor %v: %w", gvk, err)
+		return nil, cfgSchema, fmt.Errorf("cachefor %v: %w", gvk, err)
 	}
-	return inf, nil
+	return inf, cfgSchema, nil
 }
 
 func canList(schema *types.APISchema) bool {

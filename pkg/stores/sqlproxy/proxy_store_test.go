@@ -2619,3 +2619,41 @@ func TestCacheForDoesNotResetForStaleRequestSchema(t *testing.T) {
 	assert.NoError(t, err)
 	assert.Equal(t, c, got)
 }
+
+// When the creation is retried after a cache reset and the retry picks up a newer schema, the cache is already
+// configured from the current schema, so it must not be compared against the schema read before the retry and reset again.
+func TestCacheForDoesNotResetWhenRetryUsedNewerSchema(t *testing.T) {
+	cg := NewMockClientGetter(gomock.NewController(t))
+	cf := NewMockCacheFactory(gomock.NewController(t))
+	ri := NewMockResourceInterface(gomock.NewController(t))
+	tb := NewMockTransformBuilder(gomock.NewController(t))
+	sc := NewMockSchemaCollection(gomock.NewController(t))
+	bloi := NewMockByOptionsLister(gomock.NewController(t))
+	c := &factory.Cache{ByOptionsLister: &informer.Informer{ByOptionsLister: bloi}}
+
+	s := &Store{clientGetter: cg, cacheFactory: cf, transformBuilder: tb, schemas: sc}
+	gvk := schema2.GroupVersionKind{Group: "some", Version: "test", Kind: "gvk"}
+	oldSchema := newCacheSchema("some.gvk", "Age", gvk)
+	newSchema := newCacheSchema("some.gvk", "Foo", gvk)
+
+	cg.EXPECT().TableAdminClient(gomock.Any(), gomock.Any(), "", gomock.Any()).Return(ri, nil)
+	tb.EXPECT().GetTransformFunc(gvk, gomock.Any(), false, gomock.Any()).
+		Return(func(obj interface{}) (interface{}, error) { return obj, nil }).Times(2)
+
+	gomock.InOrder(
+		sc.EXPECT().Schema("some.gvk").Return(oldSchema), // configuration read before the first attempt
+		sc.EXPECT().Schema("some.gvk").Return(newSchema), // the retry after the reset picks up the newer schema
+		sc.EXPECT().Schema("some.gvk").Return(newSchema), // post-build check: still current
+	)
+	// No DoneWithCache or Stop: the cache returned by the retry is already built from the current schema.
+	gomock.InOrder(
+		cf.EXPECT().CacheFor(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gvk, gomock.Any(), gomock.Any(), gomock.Any()).
+			Return(nil, fmt.Errorf("creating informer for %v: %w", gvk, factory.ErrCacheReset)),
+		cf.EXPECT().CacheFor(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gvk, gomock.Any(), gomock.Any(), gomock.Any()).
+			Return(c, nil),
+	)
+
+	got, err := s.cacheFor(context.Background(), &types.APIRequest{Request: &http.Request{URL: &url.URL{}}}, oldSchema)
+	assert.NoError(t, err)
+	assert.Equal(t, c, got)
+}
