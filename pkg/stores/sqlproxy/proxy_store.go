@@ -1367,8 +1367,9 @@ func (s *Store) cacheFor(ctx context.Context, apiOp *types.APIRequest, apiSchema
 }
 
 // currentSchema returns the schema currently registered for apiSchema's ID. It falls back to
-// apiSchema when the collection doesn't know that ID, which is the case for the synthetic schemas
-// built in cacheForWithDeps.
+// apiSchema when the collection doesn't know that ID. That is the case for the schemas that
+// cacheForWithDeps builds by hand (for the management.cattle.io Cluster and Project dependencies):
+// they have no ID and were never added to the collection.
 func (s *Store) currentSchema(apiSchema *types.APISchema) *types.APISchema {
 	if s.schemas == nil {
 		return apiSchema
