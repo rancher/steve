@@ -276,3 +276,44 @@ func TestStaleColumns(t *testing.T) {
 		})
 	}
 }
+
+func TestShouldRequeueStale(t *testing.T) {
+	stale := map[string]*types.APISchema{
+		"a": crdSchema(map[string]string{"Name": "{.metadata.name}", "Foo": "{.foo}"}, "Name", "Age"),
+	}
+	fresh := map[string]*types.APISchema{
+		"a": crdSchema(map[string]string{"Name": "{.metadata.name}", "Foo": "{.foo}"}, "Name", "Foo"),
+	}
+
+	t.Run("permanently stale columns are re-queued a bounded number of times", func(t *testing.T) {
+		h := &handler{}
+		requeues := 0
+		for i := 0; i < maxStaleColumnRetries; i++ {
+			if h.shouldRequeueStale(stale) {
+				requeues++
+			}
+		}
+		assert.Equal(t, maxStaleColumnRetries, requeues)
+
+		// The cap is hit: stop re-queueing and reset, so the next refresh event starts a fresh sequence.
+		assert.False(t, h.shouldRequeueStale(stale))
+		assert.Equal(t, 0, h.staleRetries)
+		assert.True(t, h.shouldRequeueStale(stale))
+	})
+
+	t.Run("columns catching up stops re-queueing and resets the count", func(t *testing.T) {
+		h := &handler{}
+		assert.True(t, h.shouldRequeueStale(stale))
+		assert.True(t, h.shouldRequeueStale(stale))
+		assert.Equal(t, 2, h.staleRetries)
+
+		assert.False(t, h.shouldRequeueStale(fresh))
+		assert.Equal(t, 0, h.staleRetries)
+	})
+
+	t.Run("matching columns are never re-queued", func(t *testing.T) {
+		h := &handler{}
+		assert.False(t, h.shouldRequeueStale(fresh))
+		assert.Equal(t, 0, h.staleRetries)
+	})
+}

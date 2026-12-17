@@ -211,11 +211,8 @@ func (h *handler) refreshAll(ctx context.Context) error {
 
 	// A CRD update reaches the API server's serving handler asynchronously, so the Table columns fetched above can
 	// still be the old ones. Nothing else would trigger another refresh, leaving schemas stale.
-	if staleColumns(filteredSchemas) && h.staleRetries < maxStaleColumnRetries {
-		h.staleRetries++
+	if h.shouldRequeueStale(filteredSchemas) {
 		h.queueRefresh()
-	} else {
-		h.staleRetries = 0
 	}
 
 	h.schemas.Reset(filteredSchemas)
@@ -224,6 +221,18 @@ func (h *handler) refreshAll(ctx context.Context) error {
 	}
 
 	return nil
+}
+
+// shouldRequeueStale reports whether another refresh should be queued because schemas have stale Table columns.
+// It allows at most maxStaleColumnRetries consecutive re-queues, and resets the count once columns match or the cap
+// is hit. Callers must hold h's lock.
+func (h *handler) shouldRequeueStale(schemas map[string]*types.APISchema) bool {
+	if staleColumns(schemas) && h.staleRetries < maxStaleColumnRetries {
+		h.staleRetries++
+		return true
+	}
+	h.staleRetries = 0
+	return false
 }
 
 // staleColumns reports whether any CRD schema has Table columns that don't match the printer columns of its CRD.
