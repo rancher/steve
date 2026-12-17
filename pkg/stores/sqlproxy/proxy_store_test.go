@@ -2529,19 +2529,6 @@ func TestCacheForRetriesWithFreshSchemaOnErrCacheReset(t *testing.T) {
 	assert.Equal(t, c, got)
 }
 
-func TestCacheConfigChanged(t *testing.T) {
-	mk := func(cols []common.ColumnDefinition) *types.APISchema {
-		s := &types.APISchema{Schema: &schemas.Schema{}}
-		attributes.SetColumns(s, cols)
-		return s
-	}
-	age := []common.ColumnDefinition{{TableColumnDefinition: metav1.TableColumnDefinition{Name: "Age", Type: "date"}, Field: "$.metadata.fields[1]"}}
-	foo := []common.ColumnDefinition{{TableColumnDefinition: metav1.TableColumnDefinition{Name: "Foo", Type: "string"}, Field: "$.metadata.fields[1]"}}
-
-	assert.False(t, cacheConfigChanged(mk(age), mk(age)))
-	assert.True(t, cacheConfigChanged(mk(age), mk(foo)))
-}
-
 func newCacheSchema(id, col string, gvk schema2.GroupVersionKind) *types.APISchema {
 	sch := &types.APISchema{Schema: &schemas.Schema{ID: id, Attributes: map[string]interface{}{
 		"verbs": []string{"list", "watch"},
@@ -2554,47 +2541,9 @@ func newCacheSchema(id, col string, gvk schema2.GroupVersionKind) *types.APISche
 	return sch
 }
 
-// A schema refresh landing while the informer is being built leaves the informer configured from
-// the old schema, so cacheFor must reset the GVK and rebuild it.
-func TestCacheForResetsWhenSchemaChangesDuringBuild(t *testing.T) {
-	cg := NewMockClientGetter(gomock.NewController(t))
-	cf := NewMockCacheFactory(gomock.NewController(t))
-	ri := NewMockResourceInterface(gomock.NewController(t))
-	tb := NewMockTransformBuilder(gomock.NewController(t))
-	sc := NewMockSchemaCollection(gomock.NewController(t))
-	bloi := NewMockByOptionsLister(gomock.NewController(t))
-	c := &factory.Cache{ByOptionsLister: &informer.Informer{ByOptionsLister: bloi}}
-
-	s := &Store{clientGetter: cg, cacheFactory: cf, transformBuilder: tb, schemas: sc}
-	gvk := schema2.GroupVersionKind{Group: "some", Version: "test", Kind: "gvk"}
-	oldSchema := newCacheSchema("some.gvk", "Age", gvk)
-	newSchema := newCacheSchema("some.gvk", "Foo", gvk)
-
-	cg.EXPECT().TableAdminClient(gomock.Any(), gomock.Any(), "", gomock.Any()).Return(ri, nil).Times(2)
-	tb.EXPECT().GetTransformFunc(gvk, gomock.Any(), false, gomock.Any()).
-		Return(func(obj interface{}) (interface{}, error) { return obj, nil }).Times(2)
-
-	gomock.InOrder(
-		sc.EXPECT().Schema("some.gvk").Return(oldSchema), // configuration read before the build
-		sc.EXPECT().Schema("some.gvk").Return(newSchema), // a refresh landed during the build
-		sc.EXPECT().Schema("some.gvk").Return(newSchema), // retry: configuration read
-		sc.EXPECT().Schema("some.gvk").Return(newSchema), // retry: still current, keep the cache
-	)
-	gomock.InOrder(
-		cf.EXPECT().CacheFor(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gvk, gomock.Any(), gomock.Any(), gomock.Any()).Return(c, nil),
-		cf.EXPECT().DoneWithCache(c),
-		cf.EXPECT().Stop(gvk).Return(nil),
-		cf.EXPECT().CacheFor(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gvk, gomock.Any(), gomock.Any(), gomock.Any()).Return(c, nil),
-	)
-
-	got, err := s.cacheFor(context.Background(), &types.APIRequest{Request: &http.Request{URL: &url.URL{}}}, oldSchema)
-	assert.NoError(t, err)
-	assert.Equal(t, c, got)
-}
-
-// A request carrying a schema copy that predates a refresh must not reset a cache that was already
-// rebuilt from the current schema, otherwise every in-flight request would reset the same GVK.
-func TestCacheForDoesNotResetForStaleRequestSchema(t *testing.T) {
+// A request carrying a schema copy that predates a refresh must still configure the cache from the schema currently
+// registered in the collection, so a late request cannot build an informer from the old columns.
+func TestCacheForConfiguresFromCurrentSchema(t *testing.T) {
 	cg := NewMockClientGetter(gomock.NewController(t))
 	cf := NewMockCacheFactory(gomock.NewController(t))
 	ri := NewMockResourceInterface(gomock.NewController(t))
@@ -2608,52 +2557,15 @@ func TestCacheForDoesNotResetForStaleRequestSchema(t *testing.T) {
 	staleRequestSchema := newCacheSchema("some.gvk", "Age", gvk)
 	currentSchema := newCacheSchema("some.gvk", "Foo", gvk)
 
-	sc.EXPECT().Schema("some.gvk").Return(currentSchema).Times(2)
+	sc.EXPECT().Schema("some.gvk").Return(currentSchema)
 	cg.EXPECT().TableAdminClient(gomock.Any(), gomock.Any(), "", gomock.Any()).Return(ri, nil)
-	tb.EXPECT().GetTransformFunc(gvk, gomock.Any(), false, gomock.Any()).
+	tb.EXPECT().GetTransformFunc(gvk, gomock.Cond(func(cols []common.ColumnDefinition) bool {
+		return len(cols) == 1 && cols[0].Name == "Foo"
+	}), false, gomock.Any()).
 		Return(func(obj interface{}) (interface{}, error) { return obj, nil })
-	// Exactly one CacheFor, and no Stop: the cache is already built from the current schema.
 	cf.EXPECT().CacheFor(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gvk, gomock.Any(), gomock.Any(), gomock.Any()).Return(c, nil)
 
 	got, err := s.cacheFor(context.Background(), &types.APIRequest{Request: &http.Request{URL: &url.URL{}}}, staleRequestSchema)
-	assert.NoError(t, err)
-	assert.Equal(t, c, got)
-}
-
-// When the creation is retried after a cache reset and the retry picks up a newer schema, the cache is already
-// configured from the current schema, so it must not be compared against the schema read before the retry and reset again.
-func TestCacheForDoesNotResetWhenRetryUsedNewerSchema(t *testing.T) {
-	cg := NewMockClientGetter(gomock.NewController(t))
-	cf := NewMockCacheFactory(gomock.NewController(t))
-	ri := NewMockResourceInterface(gomock.NewController(t))
-	tb := NewMockTransformBuilder(gomock.NewController(t))
-	sc := NewMockSchemaCollection(gomock.NewController(t))
-	bloi := NewMockByOptionsLister(gomock.NewController(t))
-	c := &factory.Cache{ByOptionsLister: &informer.Informer{ByOptionsLister: bloi}}
-
-	s := &Store{clientGetter: cg, cacheFactory: cf, transformBuilder: tb, schemas: sc}
-	gvk := schema2.GroupVersionKind{Group: "some", Version: "test", Kind: "gvk"}
-	oldSchema := newCacheSchema("some.gvk", "Age", gvk)
-	newSchema := newCacheSchema("some.gvk", "Foo", gvk)
-
-	cg.EXPECT().TableAdminClient(gomock.Any(), gomock.Any(), "", gomock.Any()).Return(ri, nil)
-	tb.EXPECT().GetTransformFunc(gvk, gomock.Any(), false, gomock.Any()).
-		Return(func(obj interface{}) (interface{}, error) { return obj, nil }).Times(2)
-
-	gomock.InOrder(
-		sc.EXPECT().Schema("some.gvk").Return(oldSchema), // configuration read before the first attempt
-		sc.EXPECT().Schema("some.gvk").Return(newSchema), // the retry after the reset picks up the newer schema
-		sc.EXPECT().Schema("some.gvk").Return(newSchema), // post-build check: still current
-	)
-	// No DoneWithCache or Stop: the cache returned by the retry is already built from the current schema.
-	gomock.InOrder(
-		cf.EXPECT().CacheFor(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gvk, gomock.Any(), gomock.Any(), gomock.Any()).
-			Return(nil, fmt.Errorf("creating informer for %v: %w", gvk, factory.ErrCacheReset)),
-		cf.EXPECT().CacheFor(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gvk, gomock.Any(), gomock.Any(), gomock.Any()).
-			Return(c, nil),
-	)
-
-	got, err := s.cacheFor(context.Background(), &types.APIRequest{Request: &http.Request{URL: &url.URL{}}}, oldSchema)
 	assert.NoError(t, err)
 	assert.Equal(t, c, got)
 }

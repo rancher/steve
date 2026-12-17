@@ -7,10 +7,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
-	"maps"
 	"net/http"
 	"regexp"
-	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -1324,89 +1322,24 @@ func (s *Store) cacheForWithDeps(ctx context.Context, apiOp *types.APIRequest, a
 
 // cacheFor returns the cache for apiSchema's GVK.
 //
-// A schema refresh (eg: a CRD's printer columns changing) resets that GVK's informer. A request
-// that resolved its schema just before the refresh can then create the informer *after* the reset
-// already ran, so the informer is built from the old columns and nothing resets it again: it stays
-// stale until the next refresh. Two things prevent that here:
-//
-//   - the cache is configured from the schema currently registered in the collection rather than
-//     from the (possibly older) copy carried by the request, so a late request cannot downgrade an
-//     informer that was already built from a newer schema;
-//   - the configuration is compared against the collection again once the informer exists. If a
-//     refresh landed in between, the cache is released, the GVK is reset and we retry.
-//
-// Only the cache configuration comes from the collection; the request is still served according to
-// the schema it carries.
+// The cache is configured from the schema currently registered in the collection rather than from the (possibly older)
+// copy carried by the request. A schema refresh (eg: a CRD's printer columns changing) resets that GVK's informer, and
+// a request that resolved its schema just before the refresh could otherwise create the informer after the reset ran,
+// building it from the old columns, so that it stays stale. Only the cache configuration comes from the collection; the
+// request is still served according to the schema it carries.
 func (s *Store) cacheFor(ctx context.Context, apiOp *types.APIRequest, apiSchema *types.APISchema) (*factory.Cache, error) {
-	const maxStaleRetries = 3
-	for attempt := 0; ; attempt++ {
-		cfgSchema := s.currentSchema(apiSchema)
-		if cfgSchema != apiSchema && cacheConfigChanged(apiSchema, cfgSchema) {
-			logrus.Debugf("schema %s: request carries an older schema than the collection, configuring the cache from the collection", apiSchema.ID)
-		}
-		var err error
-		var inf *factory.Cache
-		// cfgSchema is replaced by the schema the cache was actually built from: cacheForSchema may have retried with a
-		// newer one, and comparing against the old one would reset a cache that is already current.
-		inf, cfgSchema, err = s.cacheForSchema(ctx, apiOp, apiSchema, cfgSchema)
-		if err != nil {
-			return inf, err
-		}
-		if attempt >= maxStaleRetries {
-			if latest := s.currentSchema(apiSchema); latest != cfgSchema && cacheConfigChanged(cfgSchema, latest) {
-				logrus.Warnf("schema %s still changing after %d resets, returning a possibly stale cache", apiSchema.ID, attempt)
-			}
-			return inf, nil
-		}
-		latest := s.currentSchema(apiSchema)
-		if latest == cfgSchema || !cacheConfigChanged(cfgSchema, latest) {
-			return inf, nil
-		}
-		logrus.Debugf("schema %s changed while its cache was being built, resetting the cache", apiSchema.ID)
-		s.cacheFactory.DoneWithCache(inf)
-		if err := s.Reset(attributes.GVK(apiSchema)); err != nil {
-			return nil, fmt.Errorf("reset stale cache for %s: %w", apiSchema.ID, err)
-		}
-	}
-}
-
-// currentSchema returns the schema currently registered for apiSchema's ID. It falls back to
-// apiSchema when the collection doesn't know that ID. That is the case for the schemas that
-// cacheForWithDeps builds by hand (for the management.cattle.io Cluster and Project dependencies):
-// they have no ID and were never added to the collection.
-func (s *Store) currentSchema(apiSchema *types.APISchema) *types.APISchema {
-	if s.schemas == nil {
-		return apiSchema
-	}
-	if latest := s.schemas.Schema(apiSchema.ID); latest != nil {
-		return latest
-	}
-	return apiSchema
-}
-
-// cacheConfigChanged reports whether the two schemas would produce differently configured caches.
-// It uses the same comparison as schematracker (columns and CRD JSONPath expressions), which decides when a GVK
-// gets reset.
-func cacheConfigChanged(a, b *types.APISchema) bool {
-	return !slices.Equal(common.GetColumnDefinitions(a), common.GetColumnDefinitions(b)) ||
-		!maps.Equal(attributes.CRDJSONPathExpressions(a), attributes.CRDJSONPathExpressions(b))
-}
-
-// cacheForSchema builds (or fetches) the cache for apiSchema's GVK, configured from cfgSchema. If the cache is reset
-// while it is being created, it retries with the then-current schema, so it also returns the schema the returned cache
-// was actually configured from, which callers must use for any later comparison.
-func (s *Store) cacheForSchema(ctx context.Context, apiOp *types.APIRequest, apiSchema, cfgSchema *types.APISchema) (*factory.Cache, *types.APISchema, error) {
 	if !canList(apiSchema) {
-		return nil, cfgSchema, apierror.NewAPIError(validation.MethodNotAllowed, fmt.Sprintf("resource %s is not a listable resource", apiSchema.ID))
+		return nil, apierror.NewAPIError(validation.MethodNotAllowed, fmt.Sprintf("resource %s is not a listable resource", apiSchema.ID))
 	}
 	// warnings from inside the informer are discarded
 	buffer := WarningBuffer{}
 	client, err := s.clientGetter.TableAdminClient(apiOp, apiSchema, "", &buffer)
 	if err != nil {
-		return nil, cfgSchema, err
+		return nil, err
 	}
 
 	gvk := attributes.GVK(apiSchema)
+	cfgSchema := s.currentSchema(apiSchema)
 
 	// A concurrent schema/column definition change can reset gvk's cache (see
 	// factory.ErrCacheReset) right as we're waiting for it to become ready, canceling our
@@ -1421,7 +1354,7 @@ func (s *Store) cacheForSchema(ctx context.Context, apiOp *types.APIRequest, api
 			// immediate retry can win the lock and fail on the still-canceled context. Give Stop() time to finish.
 			select {
 			case <-ctx.Done():
-				return nil, cfgSchema, fmt.Errorf("cachefor %v: %w", gvk, ctx.Err())
+				return nil, fmt.Errorf("cachefor %v: %w", gvk, ctx.Err())
 			case <-time.After(time.Duration(attempt) * cacheResetRetryDelay):
 			}
 			// The schema we were given predates the change that reset the cache, so use the current one.
@@ -1446,9 +1379,23 @@ func (s *Store) cacheForSchema(ctx context.Context, apiOp *types.APIRequest, api
 		}
 	}
 	if err != nil {
-		return nil, cfgSchema, fmt.Errorf("cachefor %v: %w", gvk, err)
+		return nil, fmt.Errorf("cachefor %v: %w", gvk, err)
 	}
-	return inf, cfgSchema, nil
+	return inf, nil
+}
+
+// currentSchema returns the schema currently registered for apiSchema's ID. It falls back to
+// apiSchema when the collection doesn't know that ID. That is the case for the schemas that
+// cacheForWithDeps builds by hand (for the management.cattle.io Cluster and Project dependencies):
+// they have no ID and were never added to the collection.
+func (s *Store) currentSchema(apiSchema *types.APISchema) *types.APISchema {
+	if s.schemas == nil {
+		return apiSchema
+	}
+	if latest := s.schemas.Schema(apiSchema.ID); latest != nil {
+		return latest
+	}
+	return apiSchema
 }
 
 func canList(schema *types.APISchema) bool {
