@@ -22,6 +22,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/apimachinery/pkg/util/sets"
 	"k8s.io/apiserver/pkg/authentication/user"
 	fakediscovery "k8s.io/client-go/discovery/fake"
 	k8sfake "k8s.io/client-go/kubernetes/fake"
@@ -159,7 +160,7 @@ func TestRefreshAllExcludedGroupResources(t *testing.T) {
 				crdClient:       crds,
 				apiServiceCache: apiServices,
 				ssar:            clientset.AuthorizationV1().SelfSubjectAccessReviews(),
-				excluded:        excludedSet(test.excluded),
+				excluded:        sets.New(test.excluded...),
 				toSync:          1,
 			}
 			require.NoError(t, h.refreshAll(ctx))
@@ -174,9 +175,9 @@ func TestRefreshAllExcludedGroupResources(t *testing.T) {
 				assert.Nil(t, collection.Schema(id), "collection has %s", id)
 				assert.Nil(t, userSchemas.LookupSchema(id), "user schemas have %s", id)
 			}
-			excluded := excludedSet(test.excluded)
+			excluded := sets.New(test.excluded...)
 			for id, s := range userSchemas.Schemas {
-				assert.False(t, excluded[attributes.GR(s)], "user schemas have %s of version %s", id,
+				assert.False(t, excluded.Has(attributes.GR(s)), "user schemas have %s of version %s", id,
 					attributes.GVR(s).Version)
 			}
 
