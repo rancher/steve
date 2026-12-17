@@ -9,7 +9,13 @@ on:
 
 jobs:
   integration-tests:
+    # TEMPORARY: run the suite 10 times in separate jobs (fresh k3d cluster each) to check for flakes. Drop before merge.
+    name: integration-tests (run ${{ matrix.run }})
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        run: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
     steps:
     - name : Checkout repository
       # https://github.com/actions/checkout/releases/tag/v4.1.1
