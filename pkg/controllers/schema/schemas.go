@@ -20,6 +20,8 @@ import (
 	apiextv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/labels"
+	k8sschema "k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/apimachinery/pkg/util/sets"
 	"k8s.io/client-go/discovery"
 	authorizationv1client "k8s.io/client-go/kubernetes/typed/authorization/v1"
 	apiv1 "k8s.io/kube-aggregator/pkg/apis/apiregistration/v1"
@@ -50,6 +52,8 @@ type handler struct {
 	apiServiceCache v1.APIServiceCache
 	ssar            authorizationv1client.SelfSubjectAccessReviewInterface
 	handler         SchemasHandlerFunc
+	// excluded holds the group resources that never get a schema.
+	excluded sets.Set[k8sschema.GroupResource]
 }
 
 func Register(ctx context.Context,
@@ -59,7 +63,8 @@ func Register(ctx context.Context,
 	apiService v1.APIServiceController,
 	ssar authorizationv1client.SelfSubjectAccessReviewInterface,
 	schemasHandler SchemasHandlerFunc,
-	schemas *schema2.Collection) {
+	schemas *schema2.Collection,
+	excluded []k8sschema.GroupResource) {
 
 	h := &handler{
 		ctx:             ctx,
@@ -70,6 +75,7 @@ func Register(ctx context.Context,
 		crdClient:       crd,
 		apiServiceCache: apiService.Cache(),
 		ssar:            ssar,
+		excluded:        sets.New(excluded...),
 	}
 
 	apiService.OnChange(ctx, "schema", h.OnChangeAPIService)
@@ -172,6 +178,9 @@ func (h *handler) refreshAll(ctx context.Context) error {
 
 	filteredSchemas := map[string]*types.APISchema{}
 	for _, schema := range schemas {
+		if h.excluded.Has(attributes.GR(schema)) {
+			continue
+		}
 		if IsListWatchable(schema) {
 			if preferredTypeExists(schema, schemas) {
 				continue
