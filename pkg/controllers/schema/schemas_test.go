@@ -14,6 +14,7 @@ import (
 	"github.com/rancher/steve/pkg/resources/common"
 	schema2 "github.com/rancher/steve/pkg/schema"
 	"github.com/rancher/wrangler/v3/pkg/generic/fake"
+	wschemas "github.com/rancher/wrangler/v3/pkg/schemas"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/mock/gomock"
@@ -198,4 +199,121 @@ func adminAccessSet() *accesscontrol.AccessSet {
 	as.Add("*", schema.GroupResource{Group: "*", Resource: "*"},
 		accesscontrol.Access{Namespace: accesscontrol.All, ResourceName: accesscontrol.All})
 	return as
+}
+func crdSchema(expected map[string]string, tableCols ...string) *types.APISchema {
+	s := &types.APISchema{Schema: &wschemas.Schema{}}
+	attributes.MarkCRD(s)
+	attributes.SetCRDJSONPathParsers(s, expected)
+	if tableCols != nil {
+		var cols []common.ColumnDefinition
+		for _, name := range tableCols {
+			cols = append(cols, common.ColumnDefinition{TableColumnDefinition: metav1.TableColumnDefinition{Name: name}})
+		}
+		attributes.SetColumns(s, cols)
+	}
+	return s
+}
+
+func nonCRDSchema() *types.APISchema {
+	s := &types.APISchema{Schema: &wschemas.Schema{}}
+	attributes.SetColumns(s, []common.ColumnDefinition{{TableColumnDefinition: metav1.TableColumnDefinition{Name: "Name"}}})
+	return s
+}
+
+func TestStaleColumns(t *testing.T) {
+	tests := []struct {
+		name    string
+		schemas map[string]*types.APISchema
+		want    bool
+	}{
+		{
+			name: "table still has default columns after CRD gained a printer column",
+			schemas: map[string]*types.APISchema{
+				"a": crdSchema(map[string]string{"Name": "{.metadata.name}", "Foo": "{.foo}"}, "Name", "Age"),
+			},
+			want: true,
+		},
+		{
+			name: "table has new columns after CRD dropped them",
+			schemas: map[string]*types.APISchema{
+				"a": crdSchema(map[string]string{"Name": "{.metadata.name}", "Age": "{.metadata.creationTimestamp}"}, "Name", "Foo"),
+			},
+			want: true,
+		},
+		{
+			name: "columns match",
+			schemas: map[string]*types.APISchema{
+				"a": crdSchema(map[string]string{"Name": "{.metadata.name}", "Foo": "{.foo}"}, "Name", "Foo"),
+			},
+			want: false,
+		},
+		{
+			name: "printer column named like the default Name column",
+			schemas: map[string]*types.APISchema{
+				"a": crdSchema(map[string]string{"Name": "{.spec.name}"}, "Name", "Name"),
+			},
+			want: false,
+		},
+		{
+			name: "table columns unavailable",
+			schemas: map[string]*types.APISchema{
+				"a": crdSchema(map[string]string{"Name": "{.metadata.name}", "Foo": "{.foo}"}),
+			},
+			want: false,
+		},
+		{
+			name: "non-CRD schema ignored",
+			schemas: map[string]*types.APISchema{
+				"a": nonCRDSchema(),
+			},
+			want: false,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.Equal(t, tt.want, staleColumns(tt.schemas))
+		})
+	}
+}
+
+func TestShouldRequeueStale(t *testing.T) {
+	stale := map[string]*types.APISchema{
+		"a": crdSchema(map[string]string{"Name": "{.metadata.name}", "Foo": "{.foo}"}, "Name", "Age"),
+	}
+	fresh := map[string]*types.APISchema{
+		"a": crdSchema(map[string]string{"Name": "{.metadata.name}", "Foo": "{.foo}"}, "Name", "Foo"),
+	}
+
+	t.Run("permanently stale columns are re-queued a bounded number of times", func(t *testing.T) {
+		h := &handler{}
+		requeues := 0
+		for i := 0; i < maxStaleColumnRetries; i++ {
+			if h.shouldRequeueStale(stale) {
+				requeues++
+			}
+		}
+		assert.Equal(t, maxStaleColumnRetries, requeues)
+
+		// The cap is hit: stop re-queueing and reset, so the next refresh event starts a fresh sequence.
+		assert.False(t, h.shouldRequeueStale(stale))
+		assert.Equal(t, 0, h.staleRetries)
+		assert.True(t, h.shouldRequeueStale(stale))
+	})
+
+	t.Run("columns catching up stops re-queueing and resets the count", func(t *testing.T) {
+		h := &handler{}
+		assert.True(t, h.shouldRequeueStale(stale))
+		assert.True(t, h.shouldRequeueStale(stale))
+		assert.Equal(t, 2, h.staleRetries)
+
+		assert.False(t, h.shouldRequeueStale(fresh))
+		assert.Equal(t, 0, h.staleRetries)
+	})
+
+	t.Run("matching columns are never re-queued", func(t *testing.T) {
+		h := &handler{}
+		assert.False(t, h.shouldRequeueStale(fresh))
+		assert.Equal(t, 0, h.staleRetries)
+	})
 }

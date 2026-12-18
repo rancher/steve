@@ -229,3 +229,35 @@ func TestSchemaTracker(t *testing.T) {
 		})
 	}
 }
+
+func TestSchemaTrackerResetsOnCRDJSONPathChange(t *testing.T) {
+	gvk := k8sschema.GroupVersionKind{Group: "test.io", Version: "v1", Kind: "Foo"}
+	newSchema := func(paths map[string]string) *types.APISchema {
+		s := &types.APISchema{Schema: &schemas.Schema{ID: "test.io.foos"}}
+		attributes.SetGVK(s, gvk)
+		attributes.SetGVR(s, k8sschema.GroupVersionResource{Group: "test.io", Version: "v1", Resource: "foos"})
+		attributes.SetColumns(s, []common.ColumnDefinition{{Field: "$.metadata.fields[0]"}})
+		attributes.SetCRDJSONPathParsers(s, paths)
+		return s
+	}
+	collection := func(s *types.APISchema) *schema.Collection {
+		c := schema.NewCollection(context.TODO(), types.EmptyAPISchemas(), nil)
+		c.Reset(map[string]*types.APISchema{s.ID: s})
+		return c
+	}
+
+	resetter := &testResetter{}
+	tracker := NewSchemaTracker(resetter)
+
+	// A CRD refresh can see the new Table columns but the old CRD's JSONPath expressions, and a later refresh can then
+	// fix only the expressions. The columns are identical both times, but the informer's transform depends on the
+	// expressions, so it must still be reset.
+	assert.NoError(t, tracker.OnSchemas(collection(newSchema(map[string]string{"Name": "{.metadata.name}", "Foo": "{.foo}"}))))
+	resetter.Resets = nil
+
+	assert.NoError(t, tracker.OnSchemas(collection(newSchema(map[string]string{"Name": "{.metadata.name}", "Foo": "{.foo}"}))))
+	assert.Empty(t, resetter.Resets, "unchanged schema must not reset")
+
+	assert.NoError(t, tracker.OnSchemas(collection(newSchema(map[string]string{"Name": "{.metadata.name}", "Age": "{.metadata.creationTimestamp}"}))))
+	assert.Contains(t, resetter.Resets, gvk, "changed JSONPath expressions must reset")
+}
