@@ -11,6 +11,7 @@ import (
 	"regexp"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/pkg/errors"
 	"github.com/rancher/apiserver/pkg/apierror"
@@ -1319,6 +1320,13 @@ func (s *Store) cacheForWithDeps(ctx context.Context, apiOp *types.APIRequest, a
 	return inf, doneCache, nil
 }
 
+// cacheFor returns the cache for apiSchema's GVK.
+//
+// The cache is configured from the schema currently registered in the collection rather than from the (possibly older)
+// copy carried by the request. A schema refresh (eg: a CRD's printer columns changing) resets that GVK's informer, and
+// a request that resolved its schema just before the refresh could otherwise create the informer after the reset ran,
+// building it from the old columns, so that it stays stale. Only the cache configuration comes from the collection; the
+// request is still served according to the schema it carries.
 func (s *Store) cacheFor(ctx context.Context, apiOp *types.APIRequest, apiSchema *types.APISchema) (*factory.Cache, error) {
 	if !canList(apiSchema) {
 		return nil, apierror.NewAPIError(validation.MethodNotAllowed, fmt.Sprintf("resource %s is not a listable resource", apiSchema.ID))
@@ -1331,26 +1339,41 @@ func (s *Store) cacheFor(ctx context.Context, apiOp *types.APIRequest, apiSchema
 	}
 
 	gvk := attributes.GVK(apiSchema)
-	// TODO: All this field information is only needed when `s.cf.CacheFor` needs to build the tables.
-	// We should instead pass in a function to return the needed field info, rather than calculate it every time.
-	fields, cols := getFieldAndColInfo(apiSchema, gvk)
-	// Merge type-specific fields into map
-	for k, v := range getFieldForGVK(gvk) {
-		fields[k] = v
-	}
-
-	transformFunc := s.transformBuilder.GetTransformFunc(gvk, cols, attributes.IsCRD(apiSchema), attributes.CRDJSONPathParsers(apiSchema))
-	tableClient := &tablelistconvert.Client{ResourceInterface: client}
-	ns := attributes.Namespaced(apiSchema)
+	cfgSchema := s.currentSchema(apiSchema)
 
 	// A concurrent schema/column definition change can reset gvk's cache (see
 	// factory.ErrCacheReset) right as we're waiting for it to become ready, canceling our
 	// wait. That's a transient race, not a real failure, and the cache is immediately usable
 	// again once Stop() returns - so retry a few times instead of failing the request.
 	const maxCacheResetRetries = 3
+	const cacheResetRetryDelay = 25 * time.Millisecond
 	var inf *factory.Cache
 	for attempt := 0; attempt <= maxCacheResetRetries; attempt++ {
-		inf, err = s.cacheFactory.CacheFor(ctx, fields, externalGVKDependencies[gvk], selfGVKDependencies[gvk], transformFunc, tableClient, gvk, ns, controllerschema.IsListWatchable(apiSchema), watchlist.Disabled(apiSchema))
+		if attempt > 0 {
+			// Stop() cancels the informer's context before it takes the lock held by an in-flight creation, so an
+			// immediate retry can win the lock and fail on the still-canceled context. Give Stop() time to finish.
+			select {
+			case <-ctx.Done():
+				return nil, fmt.Errorf("cachefor %v: %w", gvk, ctx.Err())
+			case <-time.After(time.Duration(attempt) * cacheResetRetryDelay):
+			}
+			// The schema we were given predates the change that reset the cache, so use the current one.
+			cfgSchema = s.currentSchema(apiSchema)
+		}
+
+		// TODO: All this field information is only needed when `s.cf.CacheFor` needs to build the tables.
+		// We should instead pass in a function to return the needed field info, rather than calculate it every time.
+		fields, cols := getFieldAndColInfo(cfgSchema, gvk)
+		// Merge type-specific fields into map
+		for k, v := range getFieldForGVK(gvk) {
+			fields[k] = v
+		}
+
+		transformFunc := s.transformBuilder.GetTransformFunc(gvk, cols, attributes.IsCRD(cfgSchema), attributes.CRDJSONPathParsers(cfgSchema))
+		tableClient := &tablelistconvert.Client{ResourceInterface: client}
+		ns := attributes.Namespaced(cfgSchema)
+
+		inf, err = s.cacheFactory.CacheFor(ctx, fields, externalGVKDependencies[gvk], selfGVKDependencies[gvk], transformFunc, tableClient, gvk, ns, controllerschema.IsListWatchable(cfgSchema), watchlist.Disabled(cfgSchema))
 		if err == nil || !errors.Is(err, factory.ErrCacheReset) {
 			break
 		}
@@ -1359,6 +1382,20 @@ func (s *Store) cacheFor(ctx context.Context, apiOp *types.APIRequest, apiSchema
 		return nil, fmt.Errorf("cachefor %v: %w", gvk, err)
 	}
 	return inf, nil
+}
+
+// currentSchema returns the schema currently registered for apiSchema's ID. It falls back to
+// apiSchema when the collection doesn't know that ID. That is the case for the schemas that
+// cacheForWithDeps builds by hand (for the management.cattle.io Cluster and Project dependencies):
+// they have no ID and were never added to the collection.
+func (s *Store) currentSchema(apiSchema *types.APISchema) *types.APISchema {
+	if s.schemas == nil {
+		return apiSchema
+	}
+	if latest := s.schemas.Schema(apiSchema.ID); latest != nil {
+		return latest
+	}
+	return apiSchema
 }
 
 func canList(schema *types.APISchema) bool {

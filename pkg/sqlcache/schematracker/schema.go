@@ -2,6 +2,7 @@ package schematracker
 
 import (
 	"errors"
+	"maps"
 	"slices"
 
 	"github.com/rancher/steve/pkg/attributes"
@@ -14,20 +15,31 @@ type Resetter interface {
 	Reset(k8sschema.GroupVersionKind) error
 }
 
+// cacheConfig is what a schema contributes to how its informer is built: the columns, and for CRDs the JSONPath
+// expressions that the transform uses to read them. Either changing requires the informer to be reset.
+type cacheConfig struct {
+	cols  []common.ColumnDefinition
+	paths map[string]string
+}
+
+func (c cacheConfig) equal(o cacheConfig) bool {
+	return slices.Equal(c.cols, o.cols) && maps.Equal(c.paths, o.paths)
+}
+
 type SchemaTracker struct {
-	knownSchemas map[k8sschema.GroupVersionKind][]common.ColumnDefinition
+	knownSchemas map[k8sschema.GroupVersionKind]cacheConfig
 	resetter     Resetter
 }
 
 func NewSchemaTracker(resetter Resetter) *SchemaTracker {
 	return &SchemaTracker{
-		knownSchemas: make(map[k8sschema.GroupVersionKind][]common.ColumnDefinition),
+		knownSchemas: make(map[k8sschema.GroupVersionKind]cacheConfig),
 		resetter:     resetter,
 	}
 }
 
 func (s *SchemaTracker) OnSchemas(schemas *schema.Collection) error {
-	knownSchemas := make(map[k8sschema.GroupVersionKind][]common.ColumnDefinition)
+	knownSchemas := make(map[k8sschema.GroupVersionKind]cacheConfig)
 
 	needsReset := make(map[k8sschema.GroupVersionKind]struct{})
 
@@ -44,13 +56,13 @@ func (s *SchemaTracker) OnSchemas(schemas *schema.Collection) error {
 
 		gvk := attributes.GVK(theSchema)
 
-		cols := common.GetColumnDefinitions(theSchema)
+		cfg := cacheConfig{cols: common.GetColumnDefinitions(theSchema), paths: attributes.CRDJSONPathExpressions(theSchema)}
 
-		knownSchemas[gvk] = cols
+		knownSchemas[gvk] = cfg
 
-		oldCols, exists := s.knownSchemas[gvk]
+		oldCfg, exists := s.knownSchemas[gvk]
 		if exists {
-			if !slices.Equal(cols, oldCols) {
+			if !cfg.equal(oldCfg) {
 				needsReset[gvk] = struct{}{}
 			}
 		} else {

@@ -2432,6 +2432,7 @@ func TestCacheForRetriesOnConcurrentReset(t *testing.T) {
 
 	cg.EXPECT().TableAdminClient(apiOp, apiSchema, "", &WarningBuffer{}).Return(ri, nil)
 	tb.EXPECT().GetTransformFunc(gvk, gomock.Any(), false, nil).
+		Times(2).
 		Return(func(obj interface{}) (interface{}, error) { return obj, nil })
 
 	gomock.InOrder(
@@ -2479,4 +2480,92 @@ func TestCacheForDoesNotRetryOnOtherErrors(t *testing.T) {
 
 	_, err := s.cacheFor(context.Background(), apiOp, apiSchema)
 	assert.Error(t, err)
+}
+
+func TestCacheForRetriesWithFreshSchemaOnErrCacheReset(t *testing.T) {
+	cg := NewMockClientGetter(gomock.NewController(t))
+	cf := NewMockCacheFactory(gomock.NewController(t))
+	ri := NewMockResourceInterface(gomock.NewController(t))
+	tb := NewMockTransformBuilder(gomock.NewController(t))
+	sc := NewMockSchemaCollection(gomock.NewController(t))
+	bloi := NewMockByOptionsLister(gomock.NewController(t))
+	c := &factory.Cache{ByOptionsLister: &informer.Informer{ByOptionsLister: bloi}}
+
+	s := &Store{
+		clientGetter:     cg,
+		cacheFactory:     cf,
+		transformBuilder: tb,
+		schemas:          sc,
+	}
+
+	apiOp := &types.APIRequest{Request: &http.Request{URL: &url.URL{}}}
+	gvk := schema2.GroupVersionKind{Group: "some", Version: "test", Kind: "gvk"}
+	newSchema := func(id string) *types.APISchema {
+		s := &types.APISchema{Schema: &schemas.Schema{ID: id, Attributes: map[string]interface{}{
+			"verbs": []string{"list", "watch"},
+		}}}
+		attributes.SetGVK(s, gvk)
+		return s
+	}
+	staleSchema := newSchema("stale")
+	freshSchema := newSchema("fresh")
+
+	cg.EXPECT().TableAdminClient(apiOp, staleSchema, "", &WarningBuffer{}).Return(ri, nil)
+	sc.EXPECT().Schema("stale").Return(staleSchema).Times(1)
+	sc.EXPECT().Schema("stale").Return(freshSchema).AnyTimes()
+	tb.EXPECT().GetTransformFunc(gvk, gomock.Any(), false, nil).
+		Times(2).
+		Return(func(obj interface{}) (interface{}, error) { return obj, nil })
+
+	gomock.InOrder(
+		cf.EXPECT().CacheFor(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gvk, gomock.Any(), gomock.Any(), gomock.Any()).
+			Return(nil, fmt.Errorf("creating informer for %v: %w", gvk, factory.ErrCacheReset)),
+		cf.EXPECT().CacheFor(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gvk, gomock.Any(), gomock.Any(), gomock.Any()).
+			Return(c, nil),
+	)
+
+	got, err := s.cacheFor(context.Background(), apiOp, staleSchema)
+	assert.NoError(t, err)
+	assert.Equal(t, c, got)
+}
+
+func newCacheSchema(id, col string, gvk schema2.GroupVersionKind) *types.APISchema {
+	sch := &types.APISchema{Schema: &schemas.Schema{ID: id, Attributes: map[string]interface{}{
+		"verbs": []string{"list", "watch"},
+	}}}
+	attributes.SetGVK(sch, gvk)
+	attributes.SetColumns(sch, []common.ColumnDefinition{{
+		TableColumnDefinition: metav1.TableColumnDefinition{Name: col},
+		Field:                 "$.metadata.fields[1]",
+	}})
+	return sch
+}
+
+// A request carrying a schema copy that predates a refresh must still configure the cache from the schema currently
+// registered in the collection, so a late request cannot build an informer from the old columns.
+func TestCacheForConfiguresFromCurrentSchema(t *testing.T) {
+	cg := NewMockClientGetter(gomock.NewController(t))
+	cf := NewMockCacheFactory(gomock.NewController(t))
+	ri := NewMockResourceInterface(gomock.NewController(t))
+	tb := NewMockTransformBuilder(gomock.NewController(t))
+	sc := NewMockSchemaCollection(gomock.NewController(t))
+	bloi := NewMockByOptionsLister(gomock.NewController(t))
+	c := &factory.Cache{ByOptionsLister: &informer.Informer{ByOptionsLister: bloi}}
+
+	s := &Store{clientGetter: cg, cacheFactory: cf, transformBuilder: tb, schemas: sc}
+	gvk := schema2.GroupVersionKind{Group: "some", Version: "test", Kind: "gvk"}
+	staleRequestSchema := newCacheSchema("some.gvk", "Age", gvk)
+	currentSchema := newCacheSchema("some.gvk", "Foo", gvk)
+
+	sc.EXPECT().Schema("some.gvk").Return(currentSchema)
+	cg.EXPECT().TableAdminClient(gomock.Any(), gomock.Any(), "", gomock.Any()).Return(ri, nil)
+	tb.EXPECT().GetTransformFunc(gvk, gomock.Cond(func(cols []common.ColumnDefinition) bool {
+		return len(cols) == 1 && cols[0].Name == "Foo"
+	}), false, gomock.Any()).
+		Return(func(obj interface{}) (interface{}, error) { return obj, nil })
+	cf.EXPECT().CacheFor(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gvk, gomock.Any(), gomock.Any(), gomock.Any()).Return(c, nil)
+
+	got, err := s.cacheFor(context.Background(), &types.APIRequest{Request: &http.Request{URL: &url.URL{}}}, staleRequestSchema)
+	assert.NoError(t, err)
+	assert.Equal(t, c, got)
 }
