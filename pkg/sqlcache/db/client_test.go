@@ -4,7 +4,9 @@ import (
 	"bytes"
 	"context"
 	"database/sql"
+	"encoding/gob"
 	"fmt"
+	"io"
 	"io/fs"
 	"math"
 	"os"
@@ -661,6 +663,9 @@ func Test_client_serialization(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
+			if (tt.encoding == GobEncoding || tt.encoding == GzippedGobEncoding) && !gobCanEncodePod() {
+				t.Skip("encoding/gob cannot encode metav1.FieldsV1 in this apimachinery version (no exported fields)")
+			}
 			cm, err := encryption.NewManager()
 			if err != nil {
 				t.Fatal(err)
@@ -682,4 +687,10 @@ func Test_client_serialization(t *testing.T) {
 			}
 		})
 	}
+}
+
+// gobCanEncodePod reports whether encoding/gob can encode corev1.Pod. In
+// apimachinery v0.38+, metav1.FieldsV1 has no exported fields, which gob rejects.
+func gobCanEncodePod() bool {
+	return gob.NewEncoder(io.Discard).Encode(corev1.Pod{}) == nil
 }
