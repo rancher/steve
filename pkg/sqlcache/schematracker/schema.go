@@ -50,7 +50,9 @@ func (s *SchemaTracker) OnSchemas(schemas *schema.Collection) error {
 
 		oldCols, exists := s.knownSchemas[gvk]
 		if exists {
-			if !slices.Equal(cols, oldCols) {
+			if cols == nil {
+				knownSchemas[gvk] = oldCols
+			} else if !slices.Equal(cols, oldCols) {
 				needsReset[gvk] = struct{}{}
 			}
 		} else {
