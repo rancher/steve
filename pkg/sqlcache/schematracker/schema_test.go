@@ -229,3 +229,37 @@ func TestSchemaTracker(t *testing.T) {
 		})
 	}
 }
+
+func TestSchemaTrackerNilColumns(t *testing.T) {
+	// A nil column set means the column definitions could not be fetched
+	newFoo := func(cols []common.ColumnDefinition) *types.APISchema {
+		f := &types.APISchema{Schema: &schemas.Schema{ID: "test.io.foos"}}
+		attributes.SetGVK(f, k8sschema.GroupVersionKind{Group: "test.io", Version: "v1", Kind: "Foo"})
+		attributes.SetGVR(f, k8sschema.GroupVersionResource{Group: "test.io", Version: "v1", Resource: "foos"})
+		if cols != nil {
+			attributes.SetColumns(f, cols)
+		}
+		return f
+	}
+	cols := []common.ColumnDefinition{{Field: "field1"}, {Field: "field2"}}
+
+	resetter := &testResetter{}
+	tracker := NewSchemaTracker(resetter)
+	collection := schema.NewCollection(context.TODO(), types.EmptyAPISchemas(), nil)
+
+	collection.Reset(map[string]*types.APISchema{"test.io.foos": newFoo(cols)})
+	assert.NoError(t, tracker.OnSchemas(collection))
+	resetter.Resets = nil
+
+	collection.Reset(map[string]*types.APISchema{"test.io.foos": newFoo(cols)})
+	assert.NoError(t, tracker.OnSchemas(collection))
+	assert.Empty(t, resetter.Resets)
+
+	collection.Reset(map[string]*types.APISchema{"test.io.foos": newFoo(nil)})
+	assert.NoError(t, tracker.OnSchemas(collection))
+	assert.Empty(t, resetter.Resets)
+
+	collection.Reset(map[string]*types.APISchema{"test.io.foos": newFoo(cols)})
+	assert.NoError(t, tracker.OnSchemas(collection))
+	assert.Empty(t, resetter.Resets)
+}
