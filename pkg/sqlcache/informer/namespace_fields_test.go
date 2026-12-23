@@ -43,8 +43,11 @@ func TestExtractNamespaceClassification(t *testing.T) {
 		{name: "u- prefix but not system", nsName: "u-test2"},
 		{name: "m- prefix and system", nsName: "m-test1", labels: sysProject("true"), wantSystem: 1, wantObscure: 1},
 		{name: "local and system", nsName: "local", annotations: sysAnnotation("true"), wantSystem: 1, wantObscure: 1},
-		{name: "local- prefix in system project is not obscure", nsName: "local-path-storage", labels: sysProject("true"), wantSystem: 1},
-		{name: "local prefix in system project is not obscure", nsName: "localtest", labels: sysProject("true"), wantSystem: 1},
+		{name: "local-p- prefix and system", nsName: "local-p-abcde", annotations: sysAnnotation("true"), wantSystem: 1, wantObscure: 1},
+		{name: "local- custom project prefix and system", nsName: "local-team-a", annotations: sysAnnotation("true"), wantSystem: 1, wantObscure: 1},
+		{name: "local- prefix in system project is obscure", nsName: "local-path-storage", labels: sysProject("true"), wantSystem: 1, wantObscure: 1},
+		{name: "local- prefix without system is not obscure", nsName: "local-path-storage"},
+		{name: "local prefix without hyphen in system project is not obscure", nsName: "localtest", labels: sysProject("true"), wantSystem: 1},
 		{name: "obscure prefix only matches at start", nsName: "test-c-ns", annotations: sysAnnotation("true"), wantSystem: 1},
 		{name: "local without system classification", nsName: "local"},
 	}

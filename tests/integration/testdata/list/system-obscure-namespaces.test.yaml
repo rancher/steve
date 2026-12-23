@@ -37,8 +37,6 @@ tests:
   - name: nsf-cm
     namespace: kube-system
   - name: nsf-cm
-    namespace: local-nsf
-  - name: nsf-cm
     namespace: nsf-annot
   - name: nsf-cm
     namespace: nsf-annotupper
@@ -86,8 +84,6 @@ tests:
   - name: nsf-cm
     namespace: kube-system
   - name: nsf-cm
-    namespace: local-nsf
-  - name: nsf-cm
     namespace: nsf-annot
   - name: nsf-cm
     namespace: nsf-sysproj
@@ -116,6 +112,8 @@ tests:
   - name: nsf-cm
     namespace: c-nsf1
   - name: nsf-cm
+    namespace: local-nsf
+  - name: nsf-cm
     namespace: p-nsf1
   - name: nsf-cm
     namespace: user-nsf1
@@ -143,7 +141,6 @@ tests:
   query: 'filter=metadata.labels[test.cattle.io/suite]=ns-filter&sort=metadata.name&systemnamespaces=only&obscurenamespaces=exclude'
   expect:
   - name: cattle-nsf-system
-  - name: local-nsf
   - name: nsf-annot
   - name: nsf-sysproj
 - description: 'namespace: exclude system'
@@ -160,6 +157,7 @@ tests:
   query: 'filter=metadata.labels[test.cattle.io/suite]=ns-filter&sort=metadata.name&obscurenamespaces=only'
   expect:
   - name: c-nsf1
+  - name: local-nsf
   - name: p-nsf1
   - name: user-nsf1
 - description: 'namespace: exclude obscure'
@@ -167,7 +165,6 @@ tests:
   query: 'filter=metadata.labels[test.cattle.io/suite]=ns-filter&sort=metadata.name&obscurenamespaces=exclude'
   expect:
   - name: cattle-nsf-system
-  - name: local-nsf
   - name: nsf-annot
   - name: nsf-annotupper
   - name: nsf-proj

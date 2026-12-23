@@ -64,7 +64,7 @@ var systemNamespaces = map[string]struct{}{
 
 // obscureNamespacePrefixes are the prefixes of namespaces dynamically created by Rancher
 // (clusters, projects, users, ...). The exact name "local" is also obscure.
-var obscureNamespacePrefixes = []string{"c-", "p-", "user-", "u-", "m-"}
+var obscureNamespacePrefixes = []string{"c-", "p-", "user-", "u-", "m-", "local-"}
 
 const obscureLocalNamespace = "local"
 
