@@ -80,6 +80,16 @@ var (
 			"reason":              &informer.JSONPathField{Path: []string{"reason"}},
 		},
 		gvkKey("", "v1", "Namespace"): {
+			informer.NamespaceIsObscureField: &informer.ComputedField{
+				Name:         informer.NamespaceIsObscureField,
+				Type:         "INTEGER",
+				GetValueFunc: informer.ExtractNamespaceIsObscure,
+			},
+			informer.NamespaceIsSystemField: &informer.ComputedField{
+				Name:         informer.NamespaceIsSystemField,
+				Type:         "INTEGER",
+				GetValueFunc: informer.ExtractNamespaceIsSystem,
+			},
 			"spec.displayName": &informer.JSONPathField{Path: []string{"spec", "displayName"}},
 		},
 		gvkKey("", "v1", "Node"): {

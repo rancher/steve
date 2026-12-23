@@ -4373,3 +4373,126 @@ func stringsFromULIst(ulist *unstructured.UnstructuredList) []string {
 	}
 	return names
 }
+
+func TestConstructQueryNamespaceClassification(t *testing.T) {
+	projectsOrNamespaces := sqltypes.OrFilter{Filters: []sqltypes.Filter{
+		{Field: []string{"metadata", "name"}, Matches: []string{"p-abc"}, Op: sqltypes.In},
+		{Field: []string{"metadata", "labels", "field.cattle.io/projectId"}, Matches: []string{"p-abc"}, Op: sqltypes.In},
+	}}
+	tests := []struct {
+		description      string
+		dbName           string
+		namespaced       bool
+		listOptions      sqltypes.ListOptions
+		expectedStmt     string
+		expectedStmtArgs []any
+	}{
+		{
+			description: "namespaced: obscure exclude joins nsf and uses COALESCE",
+			dbName:      "something",
+			namespaced:  true,
+			listOptions: sqltypes.ListOptions{ObscureNamespacesFilter: sqltypes.NamespaceFilterExclude},
+			expectedStmt: `SELECT o.object, o.objectnonce, o.dekid FROM "something" o
+  JOIN "something_fields" f ON o.key = f.key
+  LEFT OUTER JOIN "_v1_Namespace_fields" nsf ON f."metadata.namespace" = nsf."metadata.name"
+  WHERE
+    COALESCE(nsf."_isObscure", 0) = 0
+  ORDER BY f.id COLLATE NOCASE ASC`,
+			expectedStmtArgs: []any{},
+		},
+		{
+			description: "namespaced: system only and obscure exclude",
+			dbName:      "something",
+			namespaced:  true,
+			listOptions: sqltypes.ListOptions{SystemNamespacesFilter: sqltypes.NamespaceFilterOnly, ObscureNamespacesFilter: sqltypes.NamespaceFilterExclude},
+			expectedStmt: `SELECT o.object, o.objectnonce, o.dekid FROM "something" o
+  JOIN "something_fields" f ON o.key = f.key
+  LEFT OUTER JOIN "_v1_Namespace_fields" nsf ON f."metadata.namespace" = nsf."metadata.name"
+  WHERE
+    (nsf."_isSystem" = 1) AND
+    (COALESCE(nsf."_isObscure", 0) = 0)
+  ORDER BY f.id COLLATE NOCASE ASC`,
+			expectedStmtArgs: []any{},
+		},
+		{
+			description: "namespaced: projectsornamespaces and obscure exclude share a single nsf join",
+			dbName:      "something",
+			namespaced:  true,
+			listOptions: sqltypes.ListOptions{
+				ProjectsOrNamespaces:    projectsOrNamespaces,
+				ObscureNamespacesFilter: sqltypes.NamespaceFilterExclude,
+				SystemNamespacesFilter:  sqltypes.NamespaceFilterExclude,
+				Filters: []sqltypes.OrFilter{{Filters: []sqltypes.Filter{
+					{Field: []string{"metadata", "queryField1"}, Matches: []string{"somevalue"}, Op: sqltypes.Eq},
+				}}},
+			},
+			expectedStmt: `SELECT DISTINCT o.object, o.objectnonce, o.dekid FROM "something" o
+  JOIN "something_fields" f ON o.key = f.key
+  LEFT OUTER JOIN "_v1_Namespace_fields" nsf ON f."metadata.namespace" = nsf."metadata.name"
+  LEFT OUTER JOIN "_v1_Namespace_labels" lt1 ON nsf.key = lt1.key
+  WHERE
+    (f."metadata.queryField1" = ?) AND
+    ((nsf."metadata.name" IN (?)) OR (lt1.label = ? AND lt1.value IN (?))) AND
+    (COALESCE(nsf."_isSystem", 0) = 0) AND
+    (COALESCE(nsf."_isObscure", 0) = 0)
+  ORDER BY f.id COLLATE NOCASE ASC`,
+			expectedStmtArgs: []any{"somevalue", "p-abc", "field.cattle.io/projectId", "p-abc"},
+		},
+		{
+			description: "namespaces: filters apply directly on f without a self-join",
+			dbName:      "_v1_Namespace",
+			listOptions: sqltypes.ListOptions{SystemNamespacesFilter: sqltypes.NamespaceFilterOnly, ObscureNamespacesFilter: sqltypes.NamespaceFilterExclude},
+			expectedStmt: `SELECT o.object, o.objectnonce, o.dekid FROM "_v1_Namespace" o
+  JOIN "_v1_Namespace_fields" f ON o.key = f.key
+  WHERE
+    (f."_isSystem" = 1) AND
+    (f."_isObscure" = 0)
+  ORDER BY f."metadata.name" COLLATE NOCASE ASC`,
+			expectedStmtArgs: []any{},
+		},
+		{
+			description: "cluster-scoped: filters are a no-op",
+			dbName:      "something",
+			listOptions: sqltypes.ListOptions{SystemNamespacesFilter: sqltypes.NamespaceFilterExclude, ObscureNamespacesFilter: sqltypes.NamespaceFilterOnly},
+			expectedStmt: `SELECT o.object, o.objectnonce, o.dekid FROM "something" o
+  JOIN "something_fields" f ON o.key = f.key
+  ORDER BY f."metadata.name" COLLATE NOCASE ASC`,
+			expectedStmtArgs: []any{},
+		},
+	}
+	for _, test := range tests {
+		t.Run(test.description, func(t *testing.T) {
+			lii := &ListOptionIndexer{
+				Indexer:       &Indexer{Store: NewMockStore(gomock.NewController(t))},
+				namespaced:    test.namespaced,
+				indexedFields: toIndexedFieldsFromColumnNames("metadata.name", "metadata.queryField1", "metadata.namespace", "id"),
+			}
+			queryInfo, err := lii.constructQuery(&test.listOptions, []partition.Partition{{All: true}}, "", test.dbName)
+			require.NoError(t, err)
+			assert.Equal(t, test.expectedStmt, queryInfo.query)
+			assert.Equal(t, test.expectedStmtArgs, queryInfo.params)
+		})
+	}
+}
+
+func TestCompileSummaryQueryNamespaceClassification(t *testing.T) {
+	lii := &ListOptionIndexer{
+		Indexer:       &Indexer{Store: NewMockStore(gomock.NewController(t))},
+		namespaced:    true,
+		indexedFields: toIndexedFieldsFromColumnNames("metadata.name", "metadata.namespace"),
+	}
+	lo := &sqltypes.ListOptions{SystemNamespacesFilter: sqltypes.NamespaceFilterExclude}
+	fc, err := lii.compileQuery(lo, []partition.Partition{{All: true}}, "", "something", "f1", map[string]int{}, false, true)
+	require.NoError(t, err)
+	assert.False(t, fc.isEmpty)
+	assert.Equal(t, []joinPart{{
+		joinCommand:    "LEFT OUTER JOIN",
+		tableName:      "_v1_Namespace_fields",
+		tableNameAlias: "nsf",
+		onPrefix:       "f1",
+		onField:        `"metadata.namespace"`,
+		otherPrefix:    "nsf",
+		otherField:     `"metadata.name"`,
+	}}, fc.joinParts)
+	assert.Equal(t, []string{`COALESCE(nsf."_isSystem", 0) = 0`}, fc.whereClauses)
+}

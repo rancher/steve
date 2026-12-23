@@ -35,6 +35,8 @@ const (
 	summaryOnlyParam           = "summaryonly"
 	summaryNamespacedParam     = "summarynamespaced"
 	projectsOrNamespacesVar    = "projectsornamespaces"
+	systemNamespacesParam      = "systemnamespaces"
+	obscureNamespacesParam     = "obscurenamespaces"
 	projectIDFieldLabel        = "field.cattle.io/projectId"
 
 	orOp  = ","
@@ -185,6 +187,13 @@ func ParseQuery(apiOp *types.APIRequest, gvKind string) (sqltypes.ListOptions, e
 		}
 	}
 
+	if opts.SystemNamespacesFilter, err = parseNamespaceFilterParam(q, systemNamespacesParam); err != nil {
+		return opts, err
+	}
+	if opts.ObscureNamespacesFilter, err = parseNamespaceFilterParam(q, obscureNamespacesParam); err != nil {
+		return opts, err
+	}
+
 	revision := q.Get(revisionParam)
 	if revision != "" {
 		if _, err := strconv.ParseInt(revision, 10, 64); err != nil {
@@ -247,6 +256,16 @@ func ParseQuery(apiOp *types.APIRequest, gvKind string) (sqltypes.ListOptions, e
 		opts.IncludeAssociatedData = strings.ToLower(lastParam) == "true"
 	}
 	return opts, nil
+}
+
+func parseNamespaceFilterParam(q url.Values, param string) (sqltypes.NamespaceFilter, error) {
+	value := q.Get(param)
+	switch sqltypes.NamespaceFilter(value) {
+	case sqltypes.NamespaceFilterNone, sqltypes.NamespaceFilterOnly, sqltypes.NamespaceFilterExclude:
+		return sqltypes.NamespaceFilter(value), nil
+	}
+	return sqltypes.NamespaceFilterNone, apierror.NewAPIError(validation.ErrorCode{Code: fmt.Sprintf("invalid %s query param", param), Status: http.StatusBadRequest},
+		fmt.Sprintf("value %q for %s query param is not valid, expected %q or %q", value, param, sqltypes.NamespaceFilterOnly, sqltypes.NamespaceFilterExclude))
 }
 
 func handleBooleanParam(q url.Values, param string, value *bool) error {
