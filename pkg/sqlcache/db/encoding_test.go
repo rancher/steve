@@ -23,7 +23,8 @@ var allEncodings = []struct {
 	encoding Encoding
 }{
 	{name: "gob", encoding: GobEncoding},
-	{name: "json", encoding: JSONEncoding},
+	{name: "jsonv1", encoding: JSONV1Encoding},
+	{name: "jsonv2", encoding: JSONEncoding},
 	{name: "msgpack", encoding: MsgpackEncoding},
 	{name: "gob+gzip", encoding: GzippedGobEncoding},
 	{name: "json+gzip", encoding: GzippedJSONEncoding},
