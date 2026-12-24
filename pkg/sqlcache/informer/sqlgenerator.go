@@ -246,7 +246,15 @@ func (l *ListOptionIndexer) compileQuery(lo *sqltypes.ListOptions,
 	if includeSort {
 		unboundSortLabels = getUnboundSortLabels(lo)
 	}
-	queryUsesLabels := hasLabelFilter(lo.Filters) || len(lo.ProjectsOrNamespaces.Filters) > 0
+	// The projectsornamespaces filter joins on the metadata.namespace column,
+	// which cluster-scoped types do not have. Ignore the filter for types
+	// without that column instead of generating SQL that fails at prepare time.
+	projectsOrNamespaces := lo.ProjectsOrNamespaces
+	if _, hasNamespaceColumn := l.indexedFields[defaultIndexNamespaced]; !hasNamespaceColumn {
+		projectsOrNamespaces = sqltypes.OrFilter{}
+	}
+
+	queryUsesLabels := hasLabelFilter(lo.Filters) || len(projectsOrNamespaces.Filters) > 0
 
 	if len(unboundSortLabels) > 0 {
 		var err error
@@ -297,7 +305,7 @@ func (l *ListOptionIndexer) compileQuery(lo *sqltypes.ListOptions,
 		filterComponents.queryUsesLabels = true
 	}
 
-	if len(lo.ProjectsOrNamespaces.Filters) > 0 {
+	if len(projectsOrNamespaces.Filters) > 0 {
 		jtIndex := len(joinTableIndexByLabelName) + 1
 		i, exists := joinTableIndexByLabelName[projectIDFieldLabel]
 		if !exists {
@@ -340,8 +348,8 @@ func (l *ListOptionIndexer) compileQuery(lo *sqltypes.ListOptions,
 	}
 
 	// WHERE clauses (from lo.ProjectsOrNamespaces)
-	if len(lo.ProjectsOrNamespaces.Filters) > 0 {
-		projOrNsClause, projOrNsParams, err := l.buildClauseFromProjectsOrNamespaces(lo.ProjectsOrNamespaces, dbName, joinTableIndexByLabelName)
+	if len(projectsOrNamespaces.Filters) > 0 {
+		projOrNsClause, projOrNsParams, err := l.buildClauseFromProjectsOrNamespaces(projectsOrNamespaces, dbName, joinTableIndexByLabelName)
 		if err != nil {
 			return nil, err
 		}
