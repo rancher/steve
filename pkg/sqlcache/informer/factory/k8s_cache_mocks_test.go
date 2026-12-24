@@ -15,6 +15,7 @@ import (
 	time "time"
 
 	gomock "go.uber.org/mock/gomock"
+	sharding "k8s.io/apimachinery/pkg/sharding"
 	cache "k8s.io/client-go/tools/cache"
 )
 
@@ -235,6 +236,20 @@ func (m *MockSharedIndexInformer) RunWithContext(ctx context.Context) {
 func (mr *MockSharedIndexInformerMockRecorder) RunWithContext(ctx any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "RunWithContext", reflect.TypeOf((*MockSharedIndexInformer)(nil).RunWithContext), ctx)
+}
+
+// SetShardSelector mocks base method.
+func (m *MockSharedIndexInformer) SetShardSelector(selector sharding.Selector) error {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "SetShardSelector", selector)
+	ret0, _ := ret[0].(error)
+	return ret0
+}
+
+// SetShardSelector indicates an expected call of SetShardSelector.
+func (mr *MockSharedIndexInformerMockRecorder) SetShardSelector(selector any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "SetShardSelector", reflect.TypeOf((*MockSharedIndexInformer)(nil).SetShardSelector), selector)
 }
 
 // SetTransform mocks base method.
