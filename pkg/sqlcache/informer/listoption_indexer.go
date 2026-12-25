@@ -36,9 +36,10 @@ type ListOptionIndexer struct {
 	uniqueColumns []string                // unique database column names (for schema creation and value extraction)
 	orderedFields []IndexedField          // fields backing uniqueColumns, same order/length
 
-	// lock protects latestRV
-	lock     sync.RWMutex
-	latestRV string
+	// lock protects latestRV and relistWatermark
+	lock            sync.RWMutex
+	latestRV        string
+	relistWatermark string
 
 	eventLog *ring.CircularBuffer[*event]
 
@@ -188,6 +189,7 @@ func NewListOptionIndexer(ctx context.Context, s Store, opts ListOptionIndexerOp
 	l.RegisterAfterDelete(l.notifyEventDeleted)
 	l.RegisterAfterDeleteAll(l.deleteFields)
 	l.RegisterAfterDeleteAll(l.deleteLabels)
+	l.RegisterAfterDeleteAll(l.recordRelistWatermark)
 	l.RegisterBeforeDropAll(l.closeEventLog)
 	l.RegisterBeforeDropAll(l.dropLabels)
 	l.RegisterBeforeDropAll(l.dropFields)
@@ -365,7 +367,28 @@ func (l *ListOptionIndexer) decryptScanEvent(rows db.Rows, into runtime.Object) 
 
 /* Core methods */
 
-func (l *ListOptionIndexer) notifyEventAdded(key string, obj any, _ db.TxClient) error {
+func (l *ListOptionIndexer) recordRelistWatermark(_ db.TxClient) error {
+	watermark := l.latestResourceVersion()
+	if watermark == "" {
+		return nil
+	}
+	l.lock.Lock()
+	defer l.lock.Unlock()
+	if l.relistWatermark == "" || !resourceVersionAtOrBelow(watermark, l.relistWatermark) {
+		l.relistWatermark = watermark
+	}
+	return nil
+}
+
+func (l *ListOptionIndexer) notifyEventAdded(_ string, obj any, _ db.TxClient) error {
+	if m, err := meta.Accessor(obj); err == nil {
+		l.lock.RLock()
+		watermark := l.relistWatermark
+		l.lock.RUnlock()
+		if watermark != "" && resourceVersionAtOrBelow(m.GetResourceVersion(), watermark) {
+			return nil
+		}
+	}
 	return l.notifyEvent(watch.Added, nil, obj)
 }
 
@@ -411,7 +434,9 @@ func (l *ListOptionIndexer) notifyEvent(eventType watch.EventType, old any, curr
 
 	l.lock.Lock()
 	defer l.lock.Unlock()
-	l.latestRV = latestRV
+	if latestRV != "" && (l.latestRV == "" || !resourceVersionAtOrBelow(latestRV, l.latestRV)) {
+		l.latestRV = latestRV
+	}
 	return nil
 }
 

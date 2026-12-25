@@ -140,7 +140,7 @@ func TestNewListOptionIndexer(t *testing.T) {
 		store.EXPECT().RegisterAfterAdd(gomock.Any()).Times(3)
 		store.EXPECT().RegisterAfterUpdate(gomock.Any()).Times(3)
 		store.EXPECT().RegisterAfterDelete(gomock.Any()).Times(1)
-		store.EXPECT().RegisterAfterDeleteAll(gomock.Any()).Times(2)
+		store.EXPECT().RegisterAfterDeleteAll(gomock.Any()).Times(3)
 		store.EXPECT().RegisterBeforeDropAll(gomock.Any()).AnyTimes()
 
 		// create field table - columns are now sorted alphabetically
@@ -224,7 +224,7 @@ func TestNewListOptionIndexer(t *testing.T) {
 		store.EXPECT().RegisterAfterAdd(gomock.Any()).Times(3)
 		store.EXPECT().RegisterAfterUpdate(gomock.Any()).Times(3)
 		store.EXPECT().RegisterAfterDelete(gomock.Any()).Times(1)
-		store.EXPECT().RegisterAfterDeleteAll(gomock.Any()).Times(2)
+		store.EXPECT().RegisterAfterDeleteAll(gomock.Any()).Times(3)
 		store.EXPECT().RegisterBeforeDropAll(gomock.Any()).AnyTimes()
 
 		store.EXPECT().WithTransaction(gomock.Any(), true, gomock.Any()).Return(fmt.Errorf("error"))
@@ -263,7 +263,7 @@ func TestNewListOptionIndexer(t *testing.T) {
 		store.EXPECT().RegisterAfterAdd(gomock.Any()).Times(3)
 		store.EXPECT().RegisterAfterUpdate(gomock.Any()).Times(3)
 		store.EXPECT().RegisterAfterDelete(gomock.Any()).Times(1)
-		store.EXPECT().RegisterAfterDeleteAll(gomock.Any()).Times(2)
+		store.EXPECT().RegisterAfterDeleteAll(gomock.Any()).Times(3)
 		store.EXPECT().RegisterBeforeDropAll(gomock.Any()).AnyTimes()
 
 		txClient.EXPECT().Exec(fmt.Sprintf(dropFieldsFmt, id)).Return(nil, nil)
@@ -312,7 +312,7 @@ func TestNewListOptionIndexer(t *testing.T) {
 		store.EXPECT().RegisterAfterAdd(gomock.Any()).Times(3)
 		store.EXPECT().RegisterAfterUpdate(gomock.Any()).Times(3)
 		store.EXPECT().RegisterAfterDelete(gomock.Any()).Times(1)
-		store.EXPECT().RegisterAfterDeleteAll(gomock.Any()).Times(2)
+		store.EXPECT().RegisterAfterDeleteAll(gomock.Any()).Times(3)
 		store.EXPECT().RegisterBeforeDropAll(gomock.Any()).AnyTimes()
 
 		txClient.EXPECT().Exec(fmt.Sprintf(dropFieldsFmt, id)).Return(nil, nil)
@@ -366,7 +366,7 @@ func TestNewListOptionIndexer(t *testing.T) {
 		store.EXPECT().RegisterAfterAdd(gomock.Any()).Times(3)
 		store.EXPECT().RegisterAfterUpdate(gomock.Any()).Times(3)
 		store.EXPECT().RegisterAfterDelete(gomock.Any()).Times(1)
-		store.EXPECT().RegisterAfterDeleteAll(gomock.Any()).Times(2)
+		store.EXPECT().RegisterAfterDeleteAll(gomock.Any()).Times(3)
 		store.EXPECT().RegisterBeforeDropAll(gomock.Any()).AnyTimes()
 
 		txClient.EXPECT().Exec(fmt.Sprintf(dropFieldsFmt, id)).Return(nil, nil)
@@ -1385,4 +1385,207 @@ func TestWatchCancel(t *testing.T) {
 	}()
 	<-errCh
 	time.Sleep(1 * time.Second)
+}
+
+func TestListOptionIndexerRelistOrderingAndWatermark(t *testing.T) {
+	gvk := schema.GroupVersionKind{Group: "apps", Version: "v1", Kind: "Deployment"}
+	mkObj := func(name, rv string) *unstructured.Unstructured {
+		u := &unstructured.Unstructured{
+			Object: map[string]any{
+				"apiVersion": "apps/v1",
+				"kind":       "Deployment",
+				"metadata": map[string]any{
+					"namespace":       "default",
+					"name":            name,
+					"resourceVersion": rv,
+				},
+			},
+		}
+		u.SetGroupVersionKind(gvk)
+		return u
+	}
+
+	readEvent := func(t *testing.T, ch <-chan watch.Event) watch.Event {
+		t.Helper()
+		select {
+		case ev := <-ch:
+			return ev
+		case <-time.After(2 * time.Second):
+			t.Fatal("timed out waiting for watch event")
+			return watch.Event{}
+		}
+	}
+
+	expectNoEvent := func(t *testing.T, ch <-chan watch.Event) {
+		t.Helper()
+		select {
+		case ev := <-ch:
+			u := ev.Object.(*unstructured.Unstructured)
+			t.Fatalf("expected no event, got %s %s rv=%s", ev.Type, u.GetName(), u.GetResourceVersion())
+		case <-time.After(150 * time.Millisecond):
+		}
+	}
+
+	startWatcher := func(ctx context.Context, loi *ListOptionIndexer, rv string) (chan watch.Event, chan error) {
+		eventsCh := make(chan watch.Event, 16)
+		errCh := make(chan error, 1)
+		go func() {
+			errCh <- loi.Watch(ctx, WatchOptions{ResourceVersion: rv}, eventsCh)
+			close(eventsCh)
+		}()
+		time.Sleep(50 * time.Millisecond)
+		return eventsCh, errCh
+	}
+
+	t.Run("unsorted initial Replace emits ascending events", func(t *testing.T) {
+		ctx := context.Background()
+		loi, dbPath, err := makeListOptionIndexer(ctx, gvk, ListOptionIndexerOptions{IsNamespaced: true}, false, emptyNamespaceList)
+		defer cleanTempFiles(dbPath)
+		require.NoError(t, err)
+
+		watchCtx, watchCancel := context.WithCancel(ctx)
+		defer watchCancel()
+		eventsCh, errCh := startWatcher(watchCtx, loi, "")
+
+		// Unsorted input simulating WatchList temporaryStore.List() map iteration.
+		err = loi.Replace([]any{
+			mkObj("dep-1836", "1836"),
+			mkObj("dep-10", "10"),
+			mkObj("dep-9", "9"),
+			mkObj("dep-2278", "2278"),
+		}, "2278")
+		require.NoError(t, err)
+
+		var gotRVs []string
+		for range 4 {
+			ev := readEvent(t, eventsCh)
+			assert.Equal(t, watch.Added, ev.Type)
+			gotRVs = append(gotRVs, ev.Object.(*unstructured.Unstructured).GetResourceVersion())
+		}
+		assert.Equal(t, []string{"9", "10", "1836", "2278"}, gotRVs)
+		assert.Equal(t, []string{"2278"}, loi.GetLatestResourceVersion())
+
+		watchCancel()
+		require.NoError(t, <-errCh)
+	})
+
+	t.Run("subsequent Replace suppresses unchanged objects and emits only newer ones in ascending order", func(t *testing.T) {
+		ctx := context.Background()
+		loi, dbPath, err := makeListOptionIndexer(ctx, gvk, ListOptionIndexerOptions{IsNamespaced: true}, false, emptyNamespaceList)
+		defer cleanTempFiles(dbPath)
+		require.NoError(t, err)
+
+		require.NoError(t, loi.Replace([]any{
+			mkObj("old-a", "120"),
+			mkObj("old-b", "1836"),
+			mkObj("cur", "2278"),
+		}, "2278"))
+
+		watchCtx, watchCancel := context.WithCancel(ctx)
+		defer watchCancel()
+		eventsCh, errCh := startWatcher(watchCtx, loi, "2278")
+
+		// Subsequent full relist returns unchanged objects (<= 2278) mixed with
+		// newer objects (> 2278) in unsorted order.
+		require.NoError(t, loi.Replace([]any{
+			mkObj("new-b", "2531"),
+			mkObj("old-b", "1836"),
+			mkObj("new-a", "2280"),
+			mkObj("old-a", "120"),
+			mkObj("cur", "2278"),
+		}, "2531"))
+
+		ev1 := readEvent(t, eventsCh)
+		ev2 := readEvent(t, eventsCh)
+		assert.Equal(t, watch.Added, ev1.Type)
+		assert.Equal(t, "2280", ev1.Object.(*unstructured.Unstructured).GetResourceVersion())
+		assert.Equal(t, watch.Added, ev2.Type)
+		assert.Equal(t, "2531", ev2.Object.(*unstructured.Unstructured).GetResourceVersion())
+		expectNoEvent(t, eventsCh)
+
+		// Unchanged objects must still be present in the SQLite store.
+		list, _, _, _, err := loi.ListByOptions(ctx, &sqltypes.ListOptions{}, []partition.Partition{{Passthrough: true}}, "")
+		require.NoError(t, err)
+		assert.Len(t, list.Items, 5)
+		assert.Equal(t, "2531", list.GetResourceVersion())
+
+		watchCancel()
+		require.NoError(t, <-errCh)
+	})
+
+	t.Run("subsequent Replace with no changed objects emits no stale events and advances collection RV", func(t *testing.T) {
+		ctx := context.Background()
+		loi, dbPath, err := makeListOptionIndexer(ctx, gvk, ListOptionIndexerOptions{IsNamespaced: true}, false, emptyNamespaceList)
+		defer cleanTempFiles(dbPath)
+		require.NoError(t, err)
+
+		require.NoError(t, loi.Replace([]any{
+			mkObj("old-a", "120"),
+			mkObj("old-b", "2278"),
+		}, "2278"))
+
+		watchCtx, watchCancel := context.WithCancel(ctx)
+		defer watchCancel()
+		eventsCh, errCh := startWatcher(watchCtx, loi, "2278")
+
+		// Full relist at higher collection RV 2600 with all objects unchanged.
+		require.NoError(t, loi.Replace([]any{
+			mkObj("old-b", "2278"),
+			mkObj("old-a", "120"),
+		}, "2600"))
+
+		expectNoEvent(t, eventsCh)
+		assert.Equal(t, []string{"2600"}, loi.GetLatestResourceVersion())
+
+		// A fresh watcher starting at the advertised collection RV 2600 must succeed.
+		watch2Ctx, watch2Cancel := context.WithCancel(ctx)
+		defer watch2Cancel()
+		eventsCh2, errCh2 := startWatcher(watch2Ctx, loi, "2600")
+		require.NoError(t, loi.Add(mkObj("after", "2605")))
+		ev := readEvent(t, eventsCh2)
+		assert.Equal(t, "2605", ev.Object.(*unstructured.Unstructured).GetResourceVersion())
+
+		watch2Cancel()
+		require.NoError(t, <-errCh2)
+		watchCancel()
+		require.NoError(t, <-errCh)
+	})
+
+	t.Run("tombstone deletion with older RV is delivered without regressing latestRV", func(t *testing.T) {
+		ctx := context.Background()
+		loi, dbPath, err := makeListOptionIndexer(ctx, gvk, ListOptionIndexerOptions{IsNamespaced: true}, false, emptyNamespaceList)
+		defer cleanTempFiles(dbPath)
+		require.NoError(t, err)
+
+		oldObj := mkObj("old-b", "1836")
+		require.NoError(t, loi.Replace([]any{
+			oldObj,
+			mkObj("cur", "2278"),
+		}, "2278"))
+
+		watchCtx, watchCancel := context.WithCancel(ctx)
+		defer watchCancel()
+		eventsCh, errCh := startWatcher(watchCtx, loi, "2278")
+
+		// Simulate Delete with a DeletedFinalStateUnknown tombstone carrying older RV 1836.
+		tombstone := cache.DeletedFinalStateUnknown{
+			Key: "default/old-b",
+			Obj: oldObj,
+		}
+		require.NoError(t, loi.Delete(tombstone))
+
+		ev := readEvent(t, eventsCh)
+		assert.Equal(t, watch.Deleted, ev.Type)
+		assert.Equal(t, "old-b", ev.Object.(*unstructured.Unstructured).GetName())
+		assert.Equal(t, "1836", ev.Object.(*unstructured.Unstructured).GetResourceVersion())
+
+		// latestRV must not regress from 2278 to 1836.
+		assert.Equal(t, []string{"2278"}, loi.GetLatestResourceVersion())
+		loi.lock.RLock()
+		assert.Equal(t, "2278", loi.latestRV)
+		loi.lock.RUnlock()
+
+		watchCancel()
+		require.NoError(t, <-errCh)
+	})
 }

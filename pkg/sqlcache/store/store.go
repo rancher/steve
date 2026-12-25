@@ -4,9 +4,12 @@ Package store contains the sql backed store. It persists objects to a sqlite dat
 package store
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"reflect"
+	"slices"
+	"strconv"
 	"strings"
 	"sync"
 
@@ -477,11 +480,11 @@ func (s *Store) Get(obj any) (item any, exists bool, err error) {
 
 // Replace will delete the contents of the Store, using instead the given list
 func (s *Store) Replace(objects []any, resourceVersion string) error {
-	// Preserve the order of the incoming list. The informer's ListWatch sorts a
-	// relist by ascending resourceVersion so that watchers derived from this
-	// Store observe changes in a consistent, monotonic order. Iterating a map
-	// here would shuffle that order and emit watch events (and their revisions)
-	// out of order. See rancher/rancher#56187.
+	// Deduplicate objects while preserving input order for ties or non-meta
+	// objects, then sort by ascending resourceVersion so that watchers derived
+	// from this Store observe changes in a consistent, monotonic order even
+	// when the reflector used WatchList (whose temporaryStore.List() iterates a
+	// Go map in randomized order). See rancher/rancher#56187.
 	keys := make([]string, 0, len(objects))
 	objectMap := make(map[string]any, len(objects))
 	for _, object := range objects {
@@ -494,6 +497,9 @@ func (s *Store) Replace(objects []any, resourceVersion string) error {
 		}
 		objectMap[key] = object
 	}
+	slices.SortStableFunc(keys, func(a, b string) int {
+		return compareObjectsByResourceVersion(objectMap[a], objectMap[b])
+	})
 	err := s.replaceByKey(keys, objectMap)
 	if err != nil {
 		log.Errorf("Error in Store.Replace for type %v: %v", s.name, err)
@@ -504,6 +510,30 @@ func (s *Store) Replace(objects []any, resourceVersion string) error {
 		s.checkUpdateExternalInfo(key)
 	}
 	return nil
+}
+
+// compareObjectsByResourceVersion compares two objects by their Kubernetes
+// resourceVersion in ascending order. Numeric decimal resourceVersions are
+// compared as int64; non-numeric values fall back to lexicographical order.
+// If either object does not expose metav1.Object metadata, 0 is returned so
+// slices.SortStableFunc preserves their relative order.
+func compareObjectsByResourceVersion(a, b any) int {
+	metaA, errA := meta.Accessor(a)
+	metaB, errB := meta.Accessor(b)
+	if errA != nil || errB != nil {
+		return 0
+	}
+	rvA := metaA.GetResourceVersion()
+	rvB := metaB.GetResourceVersion()
+	if rvA == rvB {
+		return 0
+	}
+	intA, errA := strconv.ParseInt(rvA, 10, 64)
+	intB, errB := strconv.ParseInt(rvB, 10, 64)
+	if errA == nil && errB == nil {
+		return cmp.Compare(intA, intB)
+	}
+	return strings.Compare(rvA, rvB)
 }
 
 // replaceByKey will delete the contents of the Store, using instead the given key to obj map.
