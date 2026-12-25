@@ -24,6 +24,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/mock/gomock"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/client-go/tools/cache"
 )
@@ -734,6 +735,120 @@ func TestReplace(t *testing.T) {
 		err := store.Replace(input, "999")
 		assert.Nil(t, err)
 		assert.Equal(t, []string{"c", "a", "b"}, addOrder)
+	},
+	})
+	tests = append(tests, testCase{description: "Replace sorts metav1.Object inputs by ascending numeric resourceVersion", test: func(t *testing.T, shouldEncrypt bool) {
+		c, txC := SetupMockDB(t)
+		store := SetupStore(t, c, shouldEncrypt)
+		store.keyFunc = cache.MetaNamespaceKeyFunc
+		stmt := NewMockStmt(gomock.NewController(t))
+
+		mkObj := func(name, rv string) *unstructured.Unstructured {
+			u := &unstructured.Unstructured{}
+			u.SetNamespace("default")
+			u.SetName(name)
+			u.SetResourceVersion(rv)
+			return u
+		}
+		// Unsorted input with numeric RVs where lexicographical order would put
+		// "10" and "100" before "9", plus a tie ("10") to verify stability.
+		objs := []*unstructured.Unstructured{
+			mkObj("rv-100", "100"),
+			mkObj("rv-10-first", "10"),
+			mkObj("rv-9", "9"),
+			mkObj("rv-10-second", "10"),
+			mkObj("rv-2", "2"),
+		}
+
+		txC.EXPECT().Stmt(store.deleteAllStmt).Return(stmt)
+		stmt.EXPECT().Exec()
+
+		var addOrder []string
+		store.RegisterAfterAdd(func(key string, _ any, _ db.TxClient) error {
+			addOrder = append(addOrder, key)
+			return nil
+		})
+
+		expectedObj := getExpectedObj(shouldEncrypt)
+		for _, obj := range objs {
+			key, err := cache.MetaNamespaceKeyFunc(obj)
+			require.NoError(t, err)
+			c.EXPECT().Serialize(obj, shouldEncrypt).Return(expectedObj, nil)
+			c.EXPECT().Upsert(txC, store.upsertStmt, key, expectedObj)
+		}
+
+		c.EXPECT().WithTransaction(gomock.Any(), true, gomock.Any()).Return(nil).Do(
+			func(ctx context.Context, shouldEncrypt bool, f db.WithTransactionFunction) {
+				if err := f(txC); err != nil {
+					t.Fail()
+				}
+			})
+
+		input := make([]any, len(objs))
+		for i := range objs {
+			input[i] = objs[i]
+		}
+		err := store.Replace(input, "100")
+		assert.Nil(t, err)
+		assert.Equal(t, []string{
+			"default/rv-2",
+			"default/rv-9",
+			"default/rv-10-first",
+			"default/rv-10-second",
+			"default/rv-100",
+		}, addOrder)
+	},
+	})
+	tests = append(tests, testCase{description: "Replace falls back to lexicographical ordering for non-numeric resourceVersions", test: func(t *testing.T, shouldEncrypt bool) {
+		c, txC := SetupMockDB(t)
+		store := SetupStore(t, c, shouldEncrypt)
+		store.keyFunc = cache.MetaNamespaceKeyFunc
+		stmt := NewMockStmt(gomock.NewController(t))
+
+		mkObj := func(name, rv string) *unstructured.Unstructured {
+			u := &unstructured.Unstructured{}
+			u.SetNamespace("default")
+			u.SetName(name)
+			u.SetResourceVersion(rv)
+			return u
+		}
+		objs := []*unstructured.Unstructured{
+			mkObj("c", "rv-c"),
+			mkObj("a", "rv-a"),
+			mkObj("b", "rv-b"),
+		}
+
+		txC.EXPECT().Stmt(store.deleteAllStmt).Return(stmt)
+		stmt.EXPECT().Exec()
+
+		var addOrder []string
+		store.RegisterAfterAdd(func(key string, _ any, _ db.TxClient) error {
+			addOrder = append(addOrder, key)
+			return nil
+		})
+
+		expectedObj := getExpectedObj(shouldEncrypt)
+		for _, obj := range objs {
+			key, err := cache.MetaNamespaceKeyFunc(obj)
+			require.NoError(t, err)
+			c.EXPECT().Serialize(obj, shouldEncrypt).Return(expectedObj, nil)
+			c.EXPECT().Upsert(txC, store.upsertStmt, key, expectedObj)
+		}
+
+		c.EXPECT().WithTransaction(gomock.Any(), true, gomock.Any()).Return(nil).Do(
+			func(ctx context.Context, shouldEncrypt bool, f db.WithTransactionFunction) {
+				if err := f(txC); err != nil {
+					t.Fail()
+				}
+			})
+
+		input := make([]any, len(objs))
+		for i := range objs {
+			input[i] = objs[i]
+		}
+		err := store.Replace(input, "rv-c")
+		assert.Nil(t, err)
+		assert.Equal(t, []string{"default/a", "default/b", "default/c"}, addOrder)
 	},
 	})
 	tests = append(tests, testCase{description: "Replace with no DB client errors and no items", test: func(t *testing.T, shouldEncrypt bool) {
