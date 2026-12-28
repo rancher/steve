@@ -1,7 +1,7 @@
 package pods
 
 import (
-	"github.com/rancher/norman/types/convert"
+	"github.com/rancher/wrangler/v3/pkg/data/convert"
 	"github.com/sirupsen/logrus"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 )
