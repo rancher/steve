@@ -656,6 +656,7 @@ func Test_client_serialization(t *testing.T) {
 	}{
 		{name: "gob", encoding: GobEncoding},
 		{name: "json", encoding: JSONEncoding},
+		{name: "jsonv1", encoding: JSONV1Encoding},
 		{name: "json+gzip", encoding: GzippedJSONEncoding},
 		{name: "gob+gzip", encoding: GzippedGobEncoding},
 	}

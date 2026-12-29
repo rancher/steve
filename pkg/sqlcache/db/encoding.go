@@ -4,7 +4,9 @@ import (
 	"bytes"
 	"compress/gzip"
 	"encoding/gob"
-	"encoding/json"
+	jsonv1 "encoding/json"
+	"encoding/json/jsontext"
+	"encoding/json/v2"
 	"fmt"
 	"io"
 	"maps"
@@ -22,6 +24,7 @@ type Encoding int
 
 const (
 	GobEncoding Encoding = iota
+	JSONV1Encoding
 	JSONEncoding
 	MsgpackEncoding
 	GzippedGobEncoding
@@ -42,7 +45,9 @@ func init() {
 	switch os.Getenv("CATTLE_SQL_CACHE_ENCODING") {
 	case "gob":
 		defaultEncoding = encodingForType(GobEncoding)
-	case "json":
+	case "jsonv1":
+		defaultEncoding = encodingForType(JSONV1Encoding)
+	case "json", "jsonv2":
 		defaultEncoding = encodingForType(JSONEncoding)
 	case "gob+gz":
 		defaultEncoding = encodingForType(GzippedGobEncoding)
@@ -55,6 +60,8 @@ func encodingForType(encType Encoding) encoding {
 	switch encType {
 	case GobEncoding:
 		return &gobEncoding{}
+	case JSONV1Encoding:
+		return jsonV1Encoding{}
 	case JSONEncoding:
 		return jsonEncoding{}
 	case MsgpackEncoding:
@@ -178,12 +185,12 @@ func (g *gobEncoding) Decode(r io.Reader, into any) error {
 	return nil
 }
 
-type jsonEncoding struct {
+type jsonV1Encoding struct {
 	indentLevel int
 }
 
-func (j jsonEncoding) Encode(w io.Writer, obj any) error {
-	enc := json.NewEncoder(w)
+func (j jsonV1Encoding) Encode(w io.Writer, obj any) error {
+	enc := jsonv1.NewEncoder(w)
 	if j.indentLevel > 0 {
 		enc.SetIndent("", strings.Repeat(" ", j.indentLevel))
 	}
@@ -191,8 +198,27 @@ func (j jsonEncoding) Encode(w io.Writer, obj any) error {
 	return enc.Encode(obj)
 }
 
+func (j jsonV1Encoding) Decode(r io.Reader, into any) error {
+	return jsonv1.NewDecoder(r).Decode(into)
+}
+
+type jsonEncoding struct {
+	indentLevel int
+}
+
+func (j jsonEncoding) Encode(w io.Writer, obj any) error {
+	opts := []jsontext.Options{
+		// Preserve json/v1 original behavior, preventing non-nil empty maps and slices being replaced with "null"
+		jsonv1.OmitEmptyWithLegacySemantics(true),
+	}
+	if j.indentLevel > 0 {
+		opts = append(opts, jsontext.WithIndent(strings.Repeat(" ", j.indentLevel)))
+	}
+	return json.MarshalWrite(w, obj, opts...)
+}
+
 func (j jsonEncoding) Decode(r io.Reader, into any) error {
-	return json.NewDecoder(r).Decode(into)
+	return json.UnmarshalRead(r, into)
 }
 
 type msgpackEncoding struct{}
