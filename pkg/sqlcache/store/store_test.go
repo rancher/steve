@@ -1283,3 +1283,29 @@ func TestUpdateExternalInfoUsesTransactionConnection(t *testing.T) {
 
 	assert.Nil(t, store.Add(testObject))
 }
+
+// TestKeyedQueryPicksTheStoreSide checks that a dependency query is narrowed to the
+// row of the key on the side this store holds, and falls back to the full query otherwise.
+func TestKeyedQueryPicksTheStoreSide(t *testing.T) {
+	secretGVK := schema.GroupVersionKind{Group: "", Version: "v1", Kind: "Secret"}
+	projectGVK := schema.GroupVersionKind{Group: "management.cattle.io", Version: "v3", Kind: "Project"}
+	other := schema.GroupVersionKind{Group: "", Version: "v1", Kind: "Pod"}
+
+	src := &Store{gvk: secretGVK}
+	tgt := &Store{gvk: projectGVK}
+	fallback := &Store{gvk: other}
+
+	const sourceQ, targetQ, fullQ = "source-query", "target-query", "full-query"
+
+	q, args := src.keyedQuery("ns/a", "_v1_Secret", "management.cattle.io_v3_Project", sourceQ, targetQ, fullQ)
+	assert.Equal(t, sourceQ, q)
+	assert.Equal(t, []any{"ns/a"}, args)
+
+	q, args = tgt.keyedQuery("p-1", "_v1_Secret", "management.cattle.io_v3_Project", sourceQ, targetQ, fullQ)
+	assert.Equal(t, targetQ, q)
+	assert.Equal(t, []any{"p-1"}, args)
+
+	q, args = fallback.keyedQuery("x", "_v1_Secret", "management.cattle.io_v3_Project", sourceQ, targetQ, fullQ)
+	assert.Equal(t, fullQ, q)
+	assert.Nil(t, args)
+}
