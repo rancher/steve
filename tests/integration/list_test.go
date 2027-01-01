@@ -33,7 +33,12 @@ var (
 type ListTestConfig struct {
 	SchemaID string `yaml:"schemaID"`
 	Tests    []struct {
-		Description    string              `yaml:"description"`
+		Description string `yaml:"description"`
+		// SchemaID optionally overrides the top-level SchemaID for this test.
+		SchemaID string `yaml:"schemaID"`
+		// ExpectStatus is the expected HTTP status code (defaults to 200). When it is
+		// not 200, the response body is not checked against Expect.
+		ExpectStatus   int                 `yaml:"expectStatus"`
 		User           string              `yaml:"user"`
 		Namespace      string              `yaml:"namespace"`
 		Query          string              `yaml:"query"`
@@ -142,7 +147,11 @@ func (i *IntegrationSuite) readListTestConfig(testFile string) ListTestConfig {
 func (i *IntegrationSuite) testListScenario(ctx context.Context, config ListTestConfig, baseURL string, csvWriter *csv.Writer) {
 	for _, test := range config.Tests {
 		i.Run(test.Description, func() {
-			url := buildURLRaw(baseURL, config.SchemaID, test.Namespace, test.Query)
+			schemaID := config.SchemaID
+			if test.SchemaID != "" {
+				schemaID = test.SchemaID
+			}
+			url := buildURLRaw(baseURL, schemaID, test.Namespace, test.Query)
 			fmt.Println(url)
 
 			req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
@@ -157,7 +166,14 @@ func (i *IntegrationSuite) testListScenario(ctx context.Context, config ListTest
 			i.Require().NoError(err)
 			defer resp.Body.Close()
 
-			i.Require().Equal(http.StatusOK, resp.StatusCode)
+			expectStatus := test.ExpectStatus
+			if expectStatus == 0 {
+				expectStatus = http.StatusOK
+			}
+			i.Require().Equal(expectStatus, resp.StatusCode)
+			if expectStatus != http.StatusOK {
+				return
+			}
 
 			// Read full response body for JSON saving
 			bodyBytes, err := io.ReadAll(resp.Body)

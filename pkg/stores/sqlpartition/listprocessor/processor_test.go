@@ -5,6 +5,7 @@ import (
 	"net/url"
 	"testing"
 
+	"github.com/rancher/apiserver/pkg/apierror"
 	"github.com/rancher/apiserver/pkg/types"
 	"github.com/rancher/steve/pkg/sqlcache/sqltypes"
 	"github.com/stretchr/testify/assert"
@@ -1292,4 +1293,53 @@ func TestParseQuery(t *testing.T) {
 			assert.Equal(t, test.expectedLO, lo)
 		})
 	}
+}
+
+func TestParseQueryNamespaceClassificationFilters(t *testing.T) {
+	tests := []struct {
+		name        string
+		rawQuery    string
+		gvKind      string
+		wantSystem  sqltypes.NamespaceFilter
+		wantObscure sqltypes.NamespaceFilter
+		wantErr     string
+	}{
+		{name: "omitted", rawQuery: "", wantSystem: sqltypes.NamespaceFilterNone, wantObscure: sqltypes.NamespaceFilterNone},
+		{name: "empty values", rawQuery: "systemnamespaces=&obscurenamespaces=", wantSystem: sqltypes.NamespaceFilterNone, wantObscure: sqltypes.NamespaceFilterNone},
+		{name: "system only", rawQuery: "systemnamespaces=only", wantSystem: sqltypes.NamespaceFilterOnly},
+		{name: "system exclude", rawQuery: "systemnamespaces=exclude", wantSystem: sqltypes.NamespaceFilterExclude},
+		{name: "obscure only", rawQuery: "obscurenamespaces=only", wantObscure: sqltypes.NamespaceFilterOnly},
+		{name: "obscure exclude", rawQuery: "obscurenamespaces=exclude", wantObscure: sqltypes.NamespaceFilterExclude},
+		{name: "system only and obscure exclude", rawQuery: "systemnamespaces=only&obscurenamespaces=exclude", wantSystem: sqltypes.NamespaceFilterOnly, wantObscure: sqltypes.NamespaceFilterExclude},
+		{name: "namespace kind", rawQuery: "systemnamespaces=exclude&obscurenamespaces=only", gvKind: "Namespace", wantSystem: sqltypes.NamespaceFilterExclude, wantObscure: sqltypes.NamespaceFilterOnly},
+		{name: "invalid system value", rawQuery: "systemnamespaces=invalid", wantErr: "systemnamespaces"},
+		{name: "invalid obscure value", rawQuery: "obscurenamespaces=true", wantErr: "obscurenamespaces"},
+		{name: "values are case sensitive", rawQuery: "systemnamespaces=Only", wantErr: "systemnamespaces"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			req := &types.APIRequest{Request: &http.Request{URL: &url.URL{RawQuery: tt.rawQuery}}}
+			lo, err := ParseQuery(req, tt.gvKind)
+			if tt.wantErr != "" {
+				var apiErr *apierror.APIError
+				require.ErrorAs(t, err, &apiErr)
+				assert.Equal(t, http.StatusBadRequest, apiErr.Code.Status)
+				assert.Contains(t, err.Error(), tt.wantErr)
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, tt.wantSystem, lo.SystemNamespacesFilter)
+			assert.Equal(t, tt.wantObscure, lo.ObscureNamespacesFilter)
+		})
+	}
+}
+
+func TestParseQueryNamespaceClassificationWithProjectsOrNamespaces(t *testing.T) {
+	req := &types.APIRequest{Request: &http.Request{URL: &url.URL{RawQuery: "projectsornamespaces=p-abc&obscurenamespaces=exclude&filter=metadata.name=foo"}}}
+	lo, err := ParseQuery(req, "ConfigMap")
+	require.NoError(t, err)
+	assert.Equal(t, sqltypes.NamespaceFilterExclude, lo.ObscureNamespacesFilter)
+	assert.Equal(t, sqltypes.NamespaceFilterNone, lo.SystemNamespacesFilter)
+	assert.Len(t, lo.ProjectsOrNamespaces.Filters, 2)
+	assert.Len(t, lo.Filters, 1)
 }

@@ -1,0 +1,227 @@
+# Namespaces and ConfigMaps covering the system/obscure namespace classification rules
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: c-nsf1
+  labels:
+    test.cattle.io/suite: "ns-filter"
+  annotations:
+    management.cattle.io/system-namespace: "true"
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: cattle-nsf-system
+  labels:
+    test.cattle.io/suite: "ns-filter"
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: local-nsf
+  labels:
+    authz.management.cattle.io/system-project: "true"
+    test.cattle.io/suite: "ns-filter"
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: nsf-annot
+  labels:
+    test.cattle.io/suite: "ns-filter"
+  annotations:
+    management.cattle.io/system-namespace: "true"
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: nsf-annotupper
+  labels:
+    test.cattle.io/suite: "ns-filter"
+  annotations:
+    management.cattle.io/system-namespace: "True"
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: nsf-proj
+  labels:
+    field.cattle.io/projectId: "p-nsf1"
+    test.cattle.io/suite: "ns-filter"
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: nsf-sysproj
+  labels:
+    authz.management.cattle.io/system-project: "true"
+    test.cattle.io/suite: "ns-filter"
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: nsf-sysprojfalse
+  labels:
+    authz.management.cattle.io/system-project: "false"
+    test.cattle.io/suite: "ns-filter"
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: nsf-user
+  labels:
+    test.cattle.io/suite: "ns-filter"
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: p-nsf1
+  labels:
+    test.cattle.io/suite: "ns-filter"
+  annotations:
+    management.cattle.io/system-namespace: "true"
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: u-nsf1
+  labels:
+    test.cattle.io/suite: "ns-filter"
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: user-nsf1
+  labels:
+    authz.management.cattle.io/system-project: "true"
+    test.cattle.io/suite: "ns-filter"
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: nsf-cm
+  namespace: c-nsf1
+  labels:
+    test.cattle.io/suite: "ns-filter"
+data:
+  key: "value"
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: nsf-cm
+  namespace: cattle-nsf-system
+  labels:
+    test.cattle.io/suite: "ns-filter"
+data:
+  key: "value"
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: nsf-cm
+  namespace: kube-system
+  labels:
+    test.cattle.io/suite: "ns-filter"
+data:
+  key: "value"
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: nsf-cm
+  namespace: local-nsf
+  labels:
+    test.cattle.io/suite: "ns-filter"
+data:
+  key: "value"
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: nsf-cm
+  namespace: nsf-annot
+  labels:
+    test.cattle.io/suite: "ns-filter"
+data:
+  key: "value"
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: nsf-cm
+  namespace: nsf-annotupper
+  labels:
+    test.cattle.io/suite: "ns-filter"
+data:
+  key: "value"
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: nsf-cm
+  namespace: nsf-proj
+  labels:
+    test.cattle.io/suite: "ns-filter"
+data:
+  key: "value"
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: nsf-cm
+  namespace: nsf-sysproj
+  labels:
+    test.cattle.io/suite: "ns-filter"
+data:
+  key: "value"
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: nsf-cm
+  namespace: nsf-sysprojfalse
+  labels:
+    test.cattle.io/suite: "ns-filter"
+data:
+  key: "value"
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: nsf-cm
+  namespace: nsf-user
+  labels:
+    test.cattle.io/suite: "ns-filter"
+data:
+  key: "value"
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: nsf-cm
+  namespace: p-nsf1
+  labels:
+    test.cattle.io/suite: "ns-filter"
+data:
+  key: "value"
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: nsf-cm
+  namespace: u-nsf1
+  labels:
+    test.cattle.io/suite: "ns-filter"
+data:
+  key: "value"
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: nsf-cm
+  namespace: user-nsf1
+  labels:
+    test.cattle.io/suite: "ns-filter"
+data:
+  key: "value"
