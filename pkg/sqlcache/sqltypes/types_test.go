@@ -1,6 +1,7 @@
 package sqltypes
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -73,4 +74,35 @@ func TestNewExternalLabelDependency(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestExternalLabelDependencyKeyedQueries(t *testing.T) {
+	eld := MustNewExternalLabelDependency(ExternalLabelDependency{
+		SourceGVK:              "_v1_Secret",
+		TargetGVK:              "management.cattle.io_v3_Project",
+		SourceLabelTargetField: map[string]string{"label": "metadata.name"},
+		TargetFinalFieldName:   "spec.displayName",
+	})
+	assert.Contains(t, eld.QueryForSourceKey(), `AND f.key = ?`)
+	assert.NotContains(t, eld.QueryForSourceKey(), `ex2.key`)
+	assert.Contains(t, eld.QueryForTargetKey(), `AND ex2.key = ?`)
+	assert.NotContains(t, eld.QueryForTargetKey(), `f.key = ?`)
+	// The unkeyed query is unchanged.
+	assert.NotContains(t, eld.Query(), `key = ?`)
+}
+
+// The keyed queries are the unkeyed query with one filter appended at the end, so they differ
+// only by that suffix and bind exactly one argument.
+func TestExternalLabelDependencyKeyedQueriesAreSuffixes(t *testing.T) {
+	eld := MustNewExternalLabelDependency(ExternalLabelDependency{
+		SourceGVK:              "_v1_Secret",
+		TargetGVK:              "management.cattle.io_v3_Project",
+		SourceLabelTargetField: map[string]string{"label": "metadata.name"},
+		TargetFinalFieldName:   "spec.displayName",
+	})
+	assert.Equal(t, eld.Query()+" AND f.key = ?", eld.QueryForSourceKey())
+	assert.Equal(t, eld.Query()+" AND ex2.key = ?", eld.QueryForTargetKey())
+	assert.Equal(t, 1, strings.Count(eld.QueryForSourceKey(), "?"))
+	assert.Equal(t, 1, strings.Count(eld.QueryForTargetKey(), "?"))
+	assert.Equal(t, 0, strings.Count(eld.Query(), "?"))
 }

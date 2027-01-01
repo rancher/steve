@@ -208,11 +208,30 @@ func (s *Store) checkUpdateExternalInfo(key string) {
 // Some code later on in the function verifies that we aren't overwriting a non-empty value
 // with the empty string. I assume this is never desired.
 
+// gvkName is the name the dependency SourceGVK/TargetGVK fields use for this store's type.
+func (s *Store) gvkName() string {
+	return s.gvk.Group + "_" + s.gvk.Version + "_" + s.gvk.Kind
+}
+
+// keyedQuery limits a dependency query to the row of key on the side this store holds.
+// A store that is the source reads f.key; one that is the target reads ex2.key.
+// It returns the query text and its arguments.
+func (s *Store) keyedQuery(key string, sourceGVK, targetGVK string, source, target string, fallback string) (string, []any) {
+	switch s.gvkName() {
+	case sourceGVK:
+		return source, []any{key}
+	case targetGVK:
+		return target, []any{key}
+	}
+	return fallback, nil
+}
+
 func (s *Store) updateExternalInfo(tx db.TxClient, key string, externalUpdateInfo *sqltypes.ExternalGVKUpdates) error {
 	for _, labelDep := range externalUpdateInfo.ExternalLabelDependencies {
-		rawGetStmt := labelDep.Query()
+		rawGetStmt, args := s.keyedQuery(key, labelDep.SourceGVK, labelDep.TargetGVK,
+			labelDep.QueryForSourceKey(), labelDep.QueryForTargetKey(), labelDep.Query())
 
-		rows, err := tx.Query(s.ctx, rawGetStmt)
+		rows, err := tx.Query(s.ctx, rawGetStmt, args...)
 		if err != nil {
 			if !isDBError(err) {
 				logrus.Infof("Error getting external info for table %s, key %s: %v", labelDep.TargetGVK, key, err)
@@ -243,19 +262,25 @@ func (s *Store) updateExternalInfo(tx db.TxClient, key string, externalUpdateInf
 		}
 	}
 	for _, nonLabelDep := range externalUpdateInfo.ExternalDependencies {
-		rawGetStmt := fmt.Sprintf(`SELECT DISTINCT f.key, ex2."%s"
+		const selectPart = `SELECT DISTINCT f.key, ex2."%s"
  FROM "%s_fields" f JOIN "%s_fields" ex2 ON f."%s" = ex2."%s"
- WHERE f."%s" != ex2."%s"`,
-			nonLabelDep.TargetFinalFieldName,
-			nonLabelDep.SourceGVK,
-			nonLabelDep.TargetGVK,
-			nonLabelDep.SourceFieldName,
-			nonLabelDep.TargetKeyFieldName,
-			nonLabelDep.TargetFinalFieldName,
-			nonLabelDep.TargetFinalFieldName)
+ WHERE f."%s" != ex2."%s"%s`
+		base := func(extraWhere string) string {
+			return fmt.Sprintf(selectPart,
+				nonLabelDep.TargetFinalFieldName,
+				nonLabelDep.SourceGVK,
+				nonLabelDep.TargetGVK,
+				nonLabelDep.SourceFieldName,
+				nonLabelDep.TargetKeyFieldName,
+				nonLabelDep.TargetFinalFieldName,
+				nonLabelDep.TargetFinalFieldName,
+				extraWhere)
+		}
+		rawGetStmt, args := s.keyedQuery(key, nonLabelDep.SourceGVK, nonLabelDep.TargetGVK,
+			base(" AND f.key = ?"), base(" AND ex2.key = ?"), base(""))
 		// TODO: Try to fold the two blocks together
 
-		rows, err := tx.Query(s.ctx, rawGetStmt)
+		rows, err := tx.Query(s.ctx, rawGetStmt, args...)
 		if err != nil {
 			if !isDBError(err) {
 				logrus.Infof("Error getting external info for table %s, key %s: %v", nonLabelDep.TargetGVK, key, err)

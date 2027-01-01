@@ -104,7 +104,37 @@ type ExternalLabelDependency struct {
 
 	TargetFinalFieldName string
 
-	generatedQuery string
+	generatedQuery          string
+	generatedSourceKeyQuery string
+	generatedTargetKeyQuery string
+}
+
+// depQuery holds the parts of a dependency query: which tables it joins and which clauses it filters on.
+type depQuery struct {
+	sourceGVK  string
+	targetGVK  string
+	finalField string
+	joins      []string
+	ons        []string
+	wheres     []string
+}
+
+// render builds the SELECT text. extraWhere narrows it to one row (use the key queries below).
+func (q depQuery) render(extraWhere string) string {
+	return fmt.Sprintf(`SELECT DISTINCT f.key, ex2."%s" FROM "%s_fields" f
+	%s
+	JOIN "%s_fields" ex2 ON (%s)
+	WHERE (%s) AND f."%s" != ex2."%s"%s`,
+		q.finalField,
+		q.sourceGVK,
+		strings.Join(q.joins, "\n\t"),
+		q.targetGVK,
+		strings.Join(q.ons, " AND "),
+		strings.Join(q.wheres, " AND "),
+		q.finalField,
+		q.finalField,
+		extraWhere,
+	)
 }
 
 // NewExternalLabelDependency pre-generates the query needed for the label and key pairs. No labels in
@@ -142,19 +172,18 @@ func NewExternalLabelDependency(eld ExternalLabelDependency) (ExternalLabelDepen
 		whereClauses = append(whereClauses, fmt.Sprintf(`lt%d.label = "%s"`, i, pair.sourceLabelName))
 	}
 
-	eld.generatedQuery = fmt.Sprintf(`SELECT DISTINCT f.key, ex2."%s" FROM "%s_fields" f
-	%s
-	JOIN "%s_fields" ex2 ON (%s)
-	WHERE (%s) AND f."%s" != ex2."%s"`,
-		eld.TargetFinalFieldName,
-		eld.SourceGVK,
-		strings.Join(joinClauses, "\n\t"),
-		eld.TargetGVK,
-		strings.Join(onClauses, " AND "),
-		strings.Join(whereClauses, " AND "),
-		eld.TargetFinalFieldName,
-		eld.TargetFinalFieldName,
-	)
+	q := depQuery{
+		sourceGVK:  eld.SourceGVK,
+		targetGVK:  eld.TargetGVK,
+		finalField: eld.TargetFinalFieldName,
+		joins:      joinClauses,
+		ons:        onClauses,
+		wheres:     whereClauses,
+	}
+
+	eld.generatedQuery = q.render("")
+	eld.generatedSourceKeyQuery = q.render(` AND f.key = ?`)
+	eld.generatedTargetKeyQuery = q.render(` AND ex2.key = ?`)
 
 	return eld, nil
 }
@@ -170,6 +199,16 @@ func MustNewExternalLabelDependency(eld ExternalLabelDependency) ExternalLabelDe
 
 func (d ExternalLabelDependency) Query() string {
 	return d.generatedQuery
+}
+
+// QueryForSourceKey is Query limited to the source row with one key argument.
+func (d ExternalLabelDependency) QueryForSourceKey() string {
+	return d.generatedSourceKeyQuery
+}
+
+// QueryForTargetKey is Query limited to the target row with one key argument.
+func (d ExternalLabelDependency) QueryForTargetKey() string {
+	return d.generatedTargetKeyQuery
 }
 
 type ExternalGVKUpdates struct {
